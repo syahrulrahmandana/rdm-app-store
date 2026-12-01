@@ -46,21 +46,47 @@ function extractQuantity(text: string): number | null {
   return null
 }
 
-// Helper: Ekstraksi nominal harga dari teks jika ada
+// Helper: Ekstraksi No Faktur dari teks (jika membalas pesan TRANSAKSI PENDING dari bot)
+function extractReceiptNo(text: string): string | null {
+  if (!text) return null
+  const labelMatch = text.match(/(?:No\.?\s*Faktur|Faktur)\s*[:\-]?\s*([A-Z0-9]+-\d{8}-\d{6}-\d{1,6})/i)
+  if (labelMatch) return labelMatch[1].trim().toUpperCase()
+
+  const directMatch = text.match(/\b([A-Z]{2,8}-\d{8}-\d{6}-\d{1,6})\b/i)
+  return directMatch ? directMatch[1].trim().toUpperCase() : null
+}
+
+// Helper: Ekstraksi nominal harga dari teks jika ada (mengabaikan tanggal/tahun & nomor faktur)
 function extractPrice(text: string): number | null {
   if (!text) return null
 
+  const cleanedText = text
+    .replace(/\b[A-Z]{2,8}-\d{8}-\d{6}-\d{1,6}\b/gi, ' ')
+    .replace(/\b(?:tanggal|tgl|jam|waktu)\b[^\n\r]*/gi, ' ')
+    .replace(/\b\d{1,2}\s+(?:januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember|jan|feb|mar|apr|jun|jul|agu|ags|sep|okt|nov|des)\s+\d{4}\b/gi, ' ')
+    .replace(/\b\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}\b/g, ' ')
+
   // Cek format k / rb / ribu, misal: 15k, 28k, 15rb, 28 ribu
-  const kMatch = text.match(/\b(\d+)\s*(?:k|rb|ribu)\b/i)
+  const kMatch = cleanedText.match(/\b(\d+)\s*(?:k|rb|ribu)\b/i)
   if (kMatch) {
     return parseInt(kMatch[1], 10) * 1000
   }
 
-  // Cek angka murni >= 1000, misal: 15000, 28000, Rp28.000, 28.000
-  const numMatch = text.match(/(?:rp\.?\s*|\b)(\d{1,3}(?:\.\d{3})+|\d{4,6})\b/i)
+  // Cek angka dengan label Rp / format ribuan bertitik / angka murni >= 1000 (bukan tahun 2020-2035 tanpa Rp)
+  const rpMatch = cleanedText.match(/(?:rp\.?\s*)(\d{1,3}(?:\.\d{3})+|\d{3,6})\b/i)
+  if (rpMatch) {
+    const val = parseInt(rpMatch[1].replace(/\./g, ''), 10)
+    if (!isNaN(val) && val >= 500) return val
+  }
+
+  const numMatch = cleanedText.match(/\b(\d{1,3}(?:\.\d{3})+|\d{4,6})\b/i)
   if (numMatch) {
-    const cleaned = numMatch[1].replace(/\./g, '')
-    const val = parseInt(cleaned, 10)
+    const raw = numMatch[1]
+    const val = parseInt(raw.replace(/\./g, ''), 10)
+    // Hindari angka tahun polos (2024-2035) tanpa titik ribuan atau label Rp
+    if (!raw.includes('.') && val >= 2020 && val <= 2035) {
+      return null
+    }
     if (!isNaN(val) && val >= 1000) return val
   }
 
@@ -89,10 +115,11 @@ function normalizeText(str: string): string {
     .replace(/\bse\s*minggu\b/gi, '1 minggu')
     .replace(/\bse\s*hari\b/gi, '1 hari')
     .replace(/\b(\d+)\s*u\s*(\d+)\s*b\b/gi, '$1u $2 bulan')
+    .replace(/\b(\d+)\s*u\s*(\d+)\s*m\b/gi, '$1u $2 minggu')
     .replace(/\b(\d+)\s*(?:tahun|thn|th|years?|yr|yrs|y)\b/gi, '$1 tahun')
-    .replace(/\b(\d+)\s*(?:bulan|bln|months?|mo)\b/gi, '$1 bulan')
+    .replace(/\b(\d+)\s*(?:bulan|bln|months?|mo|b)\b/gi, '$1 bulan')
+    .replace(/\b(\d+)\s*(?:minggu|mgg|mg|weeks?|wk|wks|w)\b/gi, '$1 minggu')
     .replace(/\b(\d+)\s*m\b/gi, '$1 bulan')
-    .replace(/\b(\d+)\s*(?:minggu|mgg|weeks?|wk|wks|w)\b/gi, '$1 minggu')
     .replace(/\b(\d+)\s*(?:hari|hr|days?|d)\b/gi, '$1 hari')
     .replace(/\s+/g, ' ')
     .trim()
@@ -123,13 +150,72 @@ function extractDurationInDays(text: string): number | null {
   return null
 }
 
-// Helper: Pencocokan Cerdas Kata Kunci Produk (Mendukung Varian Reseller)
-function matchProduct(
+const BRAND_ALIASES = [
+  { key: 'spotify', aliases: ['spotify', 'spoti', 'spot'] },
+  { key: 'netflix', aliases: ['netflix', 'netf', 'nf'] },
+  { key: 'canva', aliases: ['canva', 'canv'] },
+  { key: 'capcut', aliases: ['capcut', 'capc', 'cp'] },
+  { key: 'youtube', aliases: ['youtube', 'yt'] },
+  { key: 'alight', aliases: ['alight motion', 'alight', 'am'] },
+  { key: 'disney', aliases: ['disney', 'hotstar'] },
+  { key: 'vidio', aliases: ['vidio'] },
+  { key: 'viu', aliases: ['viu'] },
+  { key: 'wetv', aliases: ['wetv'] },
+  { key: 'bstation', aliases: ['bstation', 'bili'] },
+  { key: 'chatgpt', aliases: ['chatgpt', 'gpt'] },
+  { key: 'appmusic', aliases: ['apple music', 'appmusic'] },
+  { key: 'prime', aliases: ['prime video', 'amazon prime', 'prime'] },
+  { key: 'zoom', aliases: ['zoom'] },
+  { key: 'picsart', aliases: ['picsart'] },
+  { key: 'remini', aliases: ['remini'] },
+  { key: 'getcontact', aliases: ['getcontact', 'gtc'] },
+  { key: 'dramabox', aliases: ['dramabox'] },
+  { key: 'iqiyi', aliases: ['iqiyi'] },
+  { key: 'meitu', aliases: ['meitu'] },
+  { key: 'loklok', aliases: ['loklok'] },
+  { key: 'hbo', aliases: ['hbo'] },
+  { key: 'scribd', aliases: ['scribd'] },
+  { key: 'lightroom', aliases: ['lightroom'] },
+  { key: 'gemini', aliases: ['gemini'] },
+]
+
+function hasBrandMatch(pName: string, lowerNote: string): boolean {
+  for (const b of BRAND_ALIASES) {
+    const productHasBrand = b.aliases.some((a) =>
+      a.length <= 4 ? new RegExp(`\\b${a}\\b`, 'i').test(pName) : pName.includes(a)
+    )
+    const noteHasBrand = b.aliases.some((a) =>
+      a.length <= 4 ? new RegExp(`\\b${a}\\b`, 'i').test(lowerNote) : lowerNote.includes(a)
+    )
+    if (productHasBrand && noteHasBrand) return true
+  }
+  return false
+}
+
+function buildScaledProductName(baseName: string, targetDays: number): string {
+  const unitLabel =
+    targetDays >= 365 && targetDays % 365 === 0
+      ? `${targetDays / 365} TAHUN`
+      : targetDays >= 30 && targetDays % 30 === 0
+        ? `${targetDays / 30} BULAN`
+        : targetDays >= 7 && targetDays % 7 === 0 && targetDays < 30
+          ? `${targetDays / 7} MINGGU`
+          : `${targetDays} HARI`
+
+  const replaced = baseName.replace(
+    /\b(\d+\s*(?:bulan|bln|tahun|thn|minggu|hari|day|days)|1u1b|1u1m|2u1b|2u1m)\b/i,
+    unitLabel
+  )
+  return replaced !== baseName ? replaced : `${baseName} (${unitLabel})`
+}
+
+// Helper: Pencocokan Cerdas Kata Kunci Produk (Mendukung Varian Reseller & Kelipatan Durasi Semua Produk)
+function matchProductWithDetails(
   note: string,
   price: number | null,
   products: any[],
   isReseller: boolean = false
-): any | null {
+): { product: any; durationMultiplier: number; scaledName?: string } | null {
   if (!products || products.length === 0) return null
 
   const lowerNote = normalizeText(note)
@@ -140,71 +226,32 @@ function matchProduct(
     if (product.sku === 'WA-CUSTOM' || pName.includes('pesanan whatsapp')) continue
 
     if (lowerNote.includes(pName) || pName.includes(lowerNote.trim())) {
-      return product
+      return { product, durationMultiplier: 1 }
     }
   }
 
   // 2. Beri skor pencocokan kata kunci merek & durasi
   let bestMatch: any = null
   let highestScore = 0
+  let bestScaledCandidate: { product: any; score: number; multiplier: number; scaledName: string } | null = null
 
-  const brands = [
-    { key: 'spotify', aliases: ['spotify', 'spoti', 'spot'] },
-    { key: 'netflix', aliases: ['netflix', 'netf', 'nf'] },
-    { key: 'canva', aliases: ['canva', 'canv'] },
-    { key: 'capcut', aliases: ['capcut', 'capc', 'cp'] },
-    { key: 'youtube', aliases: ['youtube', 'yt'] },
-    { key: 'alight', aliases: ['alight motion', 'alight', 'am'] },
-    { key: 'disney', aliases: ['disney', 'hotstar'] },
-    { key: 'vidio', aliases: ['vidio'] },
-    { key: 'viu', aliases: ['viu'] },
-    { key: 'wetv', aliases: ['wetv'] },
-    { key: 'bstation', aliases: ['bstation', 'bili'] },
-    { key: 'chatgpt', aliases: ['chatgpt', 'gpt'] },
-    { key: 'appmusic', aliases: ['apple music', 'appmusic'] },
-    { key: 'prime', aliases: ['prime video', 'amazon prime', 'prime'] },
-    { key: 'zoom', aliases: ['zoom'] },
-    { key: 'picsart', aliases: ['picsart'] },
-    { key: 'remini', aliases: ['remini'] },
-    { key: 'getcontact', aliases: ['getcontact', 'gtc'] },
-    { key: 'dramabox', aliases: ['dramabox'] },
-    { key: 'iqiyi', aliases: ['iqiyi'] },
-    { key: 'meitu', aliases: ['meitu'] },
-  ]
+  const noteDays = extractDurationInDays(lowerNote)
 
   for (const product of products) {
     const pName = product.name.toLowerCase()
     if (product.sku === 'WA-CUSTOM' || pName.includes('pesanan whatsapp')) continue
 
-    let score = 0
-    let brandMatched = false
-
-    for (const b of brands) {
-      const productHasBrand = b.aliases.some((a) => {
-        if (a.length <= 4) return new RegExp(`\\b${a}\\b`, 'i').test(pName)
-        return pName.includes(a)
-      })
-      const noteHasBrand = b.aliases.some((a) => {
-        if (a.length <= 4) return new RegExp(`\\b${a}\\b`, 'i').test(lowerNote)
-        return lowerNote.includes(a)
-      })
-      if (productHasBrand && noteHasBrand) {
-        score += 50
-        brandMatched = true
-        break
-      }
-    }
-
-    // Jika merek sama sekali tidak cocok, lewati
-    if (!brandMatched) {
+    if (!hasBrandMatch(pName, lowerNote)) {
       continue
     }
 
+    let baseScore = 50
+
     // Varian paket (Famplan, Individu, 1P1U, 1P2U, dsb)
-    const variantTags = ['famplan', 'individu', 'indplan', '1p1u', '1p2u', 'semipriv', 'private', 'sharing', 'head']
+    const variantTags = ['famplan', 'individu', 'indplan', '1p1u', '1p2u', 'semipriv', 'private', 'sharing', 'head', 'basic', 'standart']
     for (const vt of variantTags) {
       if (lowerNote.includes(vt) && pName.includes(vt)) {
-        score += 25
+        baseScore += 25
       }
     }
 
@@ -215,15 +262,15 @@ function matchProduct(
     const noteHasMobile = /\b(mobile|hp|handphone)\b/i.test(lowerNote)
 
     if (noteHasTv && prodHasTv) {
-      score += 35
+      baseScore += 35
     } else if (noteHasTv && prodHasMobile) {
-      score -= 35
+      baseScore -= 35
     }
 
     if (noteHasMobile && prodHasMobile) {
-      score += 30
+      baseScore += 30
     } else if (noteHasMobile && prodHasTv) {
-      score -= 30
+      baseScore -= 30
     }
 
     // Tipe Akun (Private vs Sharing)
@@ -233,68 +280,424 @@ function matchProduct(
     const noteHasSharing = /\b(sharing|share|2u|4u|5u|6u|8u)\b/i.test(lowerNote)
 
     if (noteHasPriv && prodHasPriv) {
-      score += 25
+      baseScore += 25
     } else if (noteHasPriv && prodHasSharing) {
-      score -= 35
+      baseScore -= 35
     }
 
     if (noteHasSharing && prodHasSharing) {
-      score += 25
+      baseScore += 25
     } else if (noteHasSharing && prodHasPriv) {
-      score -= 35
-    }
-
-    // Dynamic Duration Matching (Mendukung 7 hari, 14 hari, 30 hari, 1 bulan, 3 bulan, 1 tahun, dsb)
-    const noteDays = extractDurationInDays(lowerNote)
-    const prodDays = extractDurationInDays(pName)
-
-    if (noteDays !== null && prodDays !== null) {
-      if (noteDays === prodDays) {
-        score += 45 // Cocok durasi persis (7 hari == 7 hari, 14 hari == 14 hari, 3 bulan == 3 bulan, dsb)
-      } else {
-        score -= 50 // Penalti durasi tidak cocok (minta 7 hari tapi produk 14 hari / 1 bulan)
-      }
-    } else if (noteDays !== null && prodDays === null) {
-      score -= 15
-    } else if (noteDays === null && prodDays === 30) {
-      // Jika pembeli sama sekali TIDAK menyebutkan durasi, beri preferensi default ke 1 bulan
-      score += 2
-    }
-
-    // Cocok durasi teks langsung
-    const durationMatch = pName.match(/\b(\d+\s*(?:bulan|tahun|hari|minggu)|lifetime)\b/i)
-    if (durationMatch && lowerNote.includes(durationMatch[1])) {
-      score += 15
+      baseScore -= 35
     }
 
     if (
       (lowerNote.includes('1u') || lowerNote.includes('1u1b') || lowerNote.includes('1 user')) &&
       pName.includes('1u')
     ) {
-      score += 20
-    }
-
-    // Cocok harga
-    if (price !== null && product.sellPrice === price) {
-      score += 25
+      baseScore += 20
     }
 
     // Reseller preference
     const isProductReseller = pName.includes('reseller')
     if (isReseller && isProductReseller) {
-      score += 30
+      baseScore += 30
     } else if (!isReseller && isProductReseller) {
-      score -= 30
+      baseScore -= 30
     }
 
-    if (score > highestScore) {
-      highestScore = score
+    // Dynamic Duration Matching
+    const prodDays = extractDurationInDays(pName)
+    let exactScore = baseScore
+
+    if (noteDays !== null && prodDays !== null) {
+      if (noteDays === prodDays) {
+        exactScore += 45
+      } else {
+        exactScore -= 50
+      }
+    } else if (noteDays !== null && prodDays === null) {
+      exactScore -= 15
+    } else if (noteDays === null && prodDays === 30) {
+      exactScore += 2
+    }
+
+    const durationMatch = pName.match(/\b(\d+\s*(?:bulan|tahun|hari|minggu)|lifetime)\b/i)
+    if (durationMatch && lowerNote.includes(durationMatch[1])) {
+      exactScore += 15
+    }
+
+    if (price !== null && product.sellPrice === price) {
+      exactScore += 25
+    }
+
+    if (exactScore > highestScore) {
+      highestScore = exactScore
       bestMatch = product
+    }
+
+    // Simpan kandidat kelipatan durasi universal (contoh: pesan 2 bulan saat hanya ada 1 bulan)
+    if (
+      noteDays !== null &&
+      prodDays !== null &&
+      noteDays > prodDays &&
+      noteDays % prodDays === 0
+    ) {
+      const mult = noteDays / prodDays
+      if (mult >= 2 && mult <= 24) {
+        let scaleScore = baseScore + (prodDays === 30 ? 15 : 10)
+        if (price !== null && product.sellPrice > 0 && product.sellPrice * mult === price) {
+          scaleScore += 25
+        }
+        if (!bestScaledCandidate || scaleScore > bestScaledCandidate.score) {
+          bestScaledCandidate = {
+            product,
+            score: scaleScore,
+            multiplier: mult,
+            scaledName: buildScaledProductName(product.name, noteDays),
+          }
+        }
+      }
     }
   }
 
-  if (highestScore >= 45) {
-    return bestMatch
+  if (highestScore >= 45 && bestMatch) {
+    return { product: bestMatch, durationMultiplier: 1 }
+  }
+
+  // Fallback universal kelipatan durasi jika varian persis tidak ada
+  if (bestScaledCandidate && bestScaledCandidate.score >= 50) {
+    return {
+      product: bestScaledCandidate.product,
+      durationMultiplier: bestScaledCandidate.multiplier,
+      scaledName: bestScaledCandidate.scaledName,
+    }
+  }
+
+  return null
+}
+
+// Helper: Resolusi produk, kelipatan durasi, kuantitas, dan harga (dipakai oleh proses & done direct fallback)
+async function resolveOrderProduct(params: {
+  note: string
+  requestedPrice: number | null
+  requestedProductName: string
+  allProducts: any[]
+  geminiApiKey: string | null
+  isResellerOrder: boolean
+  paymentAnalysis: PaymentAnalysis | null
+  allowAutoCreateProduct: boolean
+  adminManualPrice?: number
+}) {
+  const {
+    note,
+    requestedProductName,
+    allProducts,
+    geminiApiKey,
+    isResellerOrder,
+    paymentAnalysis,
+    allowAutoCreateProduct,
+    adminManualPrice,
+  } = params
+  let requestedPrice = params.requestedPrice
+
+  let matchedProduct: any = null
+  let aiSuggestedName: string | null = null
+  let aiDurationMultiplier = 1
+  let aiQuantity: number | null = null
+  let aiUnitPrice: number | null = null
+  let aiMatchedCatalog = false
+
+  if (geminiApiKey) {
+    try {
+      const nominalHint = paymentAnalysis?.amount ? `, nominal struk: Rp ${paymentAnalysis.amount}` : ''
+      const aiInputText = requestedProductName
+        ? `${note} (kandidat: ${requestedProductName}${nominalHint})`
+        : (paymentAnalysis?.amount ? `${note} (nominal struk: Rp ${paymentAnalysis.amount})` : note)
+
+      const aiResult = await predictProductWithGemini(
+        aiInputText,
+        allProducts,
+        geminiApiKey,
+        isResellerOrder
+      )
+
+      if (aiResult && aiResult.confidence >= 0.6) {
+        if (aiResult.matchedProduct) {
+          matchedProduct = aiResult.matchedProduct
+          aiMatchedCatalog = true
+          aiDurationMultiplier = aiResult.durationMultiplier || 1
+        }
+        aiSuggestedName = aiResult.suggestedProductName || null
+        aiQuantity = aiResult.quantity || null
+        aiUnitPrice = aiResult.extractedUnitPrice || null
+        console.log(
+          `[Gemini AI Success] Matched: "${matchedProduct?.name || 'CUSTOM'}", Mult: ${aiDurationMultiplier}, Suggested: "${aiSuggestedName}", Qty: ${aiQuantity}, Conf: ${aiResult.confidence} | ${aiResult.reasoning}`
+        )
+      }
+    } catch (aiErr: any) {
+      console.warn('[Gemini AI Prediction Warning]:', aiErr.message)
+    }
+  }
+
+  let ruleDurationMultiplier = 1
+  let ruleScaledName: string | undefined
+
+  if (!matchedProduct) {
+    const ruleMatch = matchProductWithDetails(
+      requestedProductName ? `${requestedProductName} ${note}` : note,
+      requestedPrice,
+      allProducts,
+      isResellerOrder
+    )
+    if (ruleMatch) {
+      matchedProduct = ruleMatch.product
+      ruleDurationMultiplier = ruleMatch.durationMultiplier
+      ruleScaledName = ruleMatch.scaledName
+    }
+  }
+
+  if (!matchedProduct && requestedProductName) {
+    matchedProduct = allProducts.find(
+      (p) => p.name.toLowerCase() === requestedProductName.toLowerCase()
+    )
+
+    if (!matchedProduct && allowAutoCreateProduct) {
+      const autoSku = 'BOT-' + Math.random().toString(36).substring(2, 8).toUpperCase()
+      matchedProduct = await prisma.product.create({
+        data: {
+          name: requestedProductName,
+          sku: autoSku,
+          sellPrice: requestedPrice || 0,
+          buyPrice: 0,
+          unit: 'AKUN',
+          stock: 999,
+          manageStock: false,
+          isActive: true,
+        },
+      })
+    }
+  }
+
+  if (!matchedProduct) {
+    matchedProduct = await prisma.product.findFirst({
+      where: { sku: 'WA-CUSTOM' },
+    })
+
+    if (!matchedProduct && allowAutoCreateProduct) {
+      matchedProduct = await prisma.product.create({
+        data: {
+          name: 'PESANAN WHATSAPP (CUSTOM)',
+          sku: 'WA-CUSTOM',
+          sellPrice: requestedPrice || 0,
+          buyPrice: 0,
+          unit: 'AKUN',
+          stock: 999,
+          manageStock: false,
+          isActive: true,
+        },
+      })
+    }
+  }
+
+  const isCustomFallback = !matchedProduct || matchedProduct.sku === 'WA-CUSTOM'
+  const effectiveMultiplier = isCustomFallback
+    ? 1
+    : (aiMatchedCatalog ? aiDurationMultiplier : ruleDurationMultiplier)
+
+  if (requestedPrice === null && aiUnitPrice && aiUnitPrice > 0) {
+    requestedPrice = aiUnitPrice
+  }
+
+  const baseUnitPrice = (matchedProduct?.sellPrice || 0) * effectiveMultiplier
+  const textQty = extractQuantity(note) || aiQuantity
+  const effectiveUnitPrice =
+    requestedPrice !== null && requestedPrice > 0
+      ? requestedPrice
+      : (baseUnitPrice > 0 ? baseUnitPrice : 0)
+
+  let targetQuantity = textQty && textQty >= 1 ? textQty : 1
+  let finalUnitPrice = effectiveUnitPrice
+  let finalTotalPrice = effectiveUnitPrice * targetQuantity
+
+  if (
+    paymentAnalysis?.isValidProof &&
+    paymentAnalysis.amount &&
+    paymentAnalysis.amount > 0 &&
+    !adminManualPrice
+  ) {
+    const receiptTotal = paymentAnalysis.amount
+
+    if (textQty && textQty >= 2) {
+      targetQuantity = textQty
+      finalUnitPrice = Math.round(receiptTotal / textQty)
+      finalTotalPrice = receiptTotal
+    } else if (effectiveUnitPrice > 0) {
+      const quotient = Math.floor(receiptTotal / effectiveUnitPrice)
+      const remainder = receiptTotal % effectiveUnitPrice
+
+      if (remainder === 0 && quotient >= 2) {
+        targetQuantity = quotient
+        finalUnitPrice = effectiveUnitPrice
+        finalTotalPrice = receiptTotal
+      } else {
+        targetQuantity = 1
+        finalUnitPrice = receiptTotal
+        finalTotalPrice = receiptTotal
+      }
+    } else {
+      targetQuantity = 1
+      finalUnitPrice = receiptTotal
+      finalTotalPrice = receiptTotal
+    }
+  }
+
+  let finalProductName = matchedProduct?.name || 'PESANAN WHATSAPP (CUSTOM)'
+  if (requestedProductName) {
+    finalProductName = requestedProductName
+  } else if (isCustomFallback) {
+    finalProductName = aiSuggestedName || matchedProduct?.name || 'PESANAN WHATSAPP (CUSTOM)'
+  } else if (effectiveMultiplier > 1) {
+    finalProductName = aiSuggestedName || ruleScaledName || matchedProduct.name
+  }
+
+  const effectiveBuyPrice = (matchedProduct?.buyPrice || 0) * effectiveMultiplier
+
+  return {
+    matchedProduct,
+    finalProductName,
+    targetQuantity,
+    finalUnitPrice,
+    finalTotalPrice,
+    effectiveBuyPrice,
+  }
+}
+
+// Helper: Skor kecocokan transaksi pending saat terdapat beberapa pesanan aktif untuk pelanggan yang sama
+function scorePendingTransaction(tx: any, note: string, price: number | null): number {
+  const normNote = normalizeText(note)
+  const item = tx.items?.[0]
+  const txProdName = (item?.productName || '').toLowerCase()
+  const txNoteNorm = normalizeText(tx.note || '')
+  const txText = `${txProdName} ${txNoteNorm}`
+
+  let score = 0
+
+  // 1. Kecocokan merek & kata kunci produk
+  if (hasBrandMatch(txText, normNote)) {
+    score += 70
+  }
+
+  const stopWords = new Set(['done', 'selesai', 'proses', 'sudah', 'pesanan', 'whatsapp', 'akun', 'beli', 'order', 'reseller', 'bot', 'grup', 'group', 'cek'])
+  const noteWords = normNote.split(' ').filter((w) => w.length >= 3 && !stopWords.has(w))
+  for (const word of noteWords) {
+    if (txProdName.includes(word)) score += 20
+    else if (txNoteNorm.includes(word)) score += 10
+  }
+
+  // 2. Kecocokan durasi
+  const noteDays = extractDurationInDays(normNote)
+  const txDays = extractDurationInDays(txText)
+  if (noteDays !== null && txDays !== null) {
+    if (noteDays === txDays) score += 45
+    else score -= 45
+  }
+
+  // 3. Kecocokan kuantitas
+  const noteQty = extractQuantity(note)
+  if (noteQty !== null && item?.quantity === noteQty) {
+    score += 20
+  }
+
+  // 4. Kecocokan nominal harga
+  if (price !== null && price > 0) {
+    if (tx.total === price) score += 55
+    else if (item?.price === price) score += 40
+  }
+
+  return score
+}
+
+// Helper: Cari transaksi target secara akurat (ReceiptNo -> WhatsApp MsgID -> Skor Konteks Pending Pelanggan)
+async function findTargetTransaction(params: {
+  receiptNo: string | null
+  quotedMsgId: string | null
+  customerId: string | null
+  cleanPhone: string
+  note: string
+  price: number | null
+  isBotReceipt: boolean
+  statuses: string[]
+}) {
+  const { receiptNo, quotedMsgId, customerId, cleanPhone, note, price, isBotReceipt, statuses } = params
+
+  // Prioritas 1: Nomor Faktur eksplisit (baik dari payload maupun teks quote bot TRANSAKSI PENDING)
+  if (receiptNo) {
+    const byReceipt = await prisma.transaction.findFirst({
+      where: { receiptNo },
+      include: { items: true, customer: true },
+    })
+    if (byReceipt) {
+      return { tx: byReceipt, matchedBy: 'receiptNo' as const }
+    }
+  }
+
+  // Prioritas 2: ID Pesan WhatsApp yang dibalas (menjamin urutan tepat saat 3+ bukti bayar diproses bersamaan)
+  if (quotedMsgId) {
+    for (const st of statuses) {
+      const byMsgId = await prisma.transaction.findFirst({
+        where: { waMsgId: quotedMsgId, status: st },
+        orderBy: { createdAt: 'desc' },
+        include: { items: true, customer: true },
+      })
+      if (byMsgId) {
+        return { tx: byMsgId, matchedBy: 'waMsgId' as const }
+      }
+    }
+  }
+
+  // Jangan gunakan fallback nomor telepon bot saat admin membalas pesan bot TRANSAKSI PENDING
+  if (isBotReceipt) {
+    return null
+  }
+
+  // Prioritas 3: Cari semua kandidat transaksi milik pelanggan & beri skor bila lebih dari 1
+  for (const st of statuses) {
+    let candidates: any[] = []
+    if (customerId) {
+      candidates = await prisma.transaction.findMany({
+        where: { customerId, status: st },
+        orderBy: { createdAt: 'desc' },
+        include: { items: true, customer: true },
+      })
+    }
+    if (candidates.length === 0 && cleanPhone) {
+      candidates = await prisma.transaction.findMany({
+        where: {
+          customer: { phone: { contains: cleanPhone } },
+          status: st,
+        },
+        orderBy: { createdAt: 'desc' },
+        include: { items: true, customer: true },
+      })
+    }
+
+    if (candidates.length === 1) {
+      return { tx: candidates[0], matchedBy: 'single_customer' as const }
+    }
+
+    if (candidates.length > 1) {
+      let bestTx = candidates[0]
+      let bestScore = -Infinity
+      for (const tx of candidates) {
+        const sc = scorePendingTransaction(tx, note, price)
+        if (sc > bestScore) {
+          bestScore = sc
+          bestTx = tx
+        }
+      }
+      return { tx: bestTx, matchedBy: bestScore > 0 ? ('scored_match' as const) : ('latest_customer' as const) }
+    }
   }
 
   return null
@@ -321,22 +724,38 @@ export async function POST(request: NextRequest) {
       customerName = '',
       groupName = '',
       receiptNo = '',
+      quotedMsgId: rawQuotedMsgId = '',
       isReseller = false,
+      isBotReceipt: bodyIsBotReceipt = false,
     } = body
+
+    const quotedMsgId =
+      typeof rawQuotedMsgId === 'string' && rawQuotedMsgId.trim()
+        ? rawQuotedMsgId.trim()
+        : null
+    const isBotReceipt =
+      Boolean(bodyIsBotReceipt) ||
+      /TRANSAKSI\s+(?:PENDING|DIUPDATE)|No\.?\s*Faktur\s*:/i.test(note || '')
+    const explicitReceiptNo =
+      (typeof receiptNo === 'string' && receiptNo.trim()
+        ? receiptNo.trim().toUpperCase()
+        : null) || extractReceiptNo(note)
 
     // Deteksi jika dari nama grup ada kata reseller / grosir
     const isResellerOrder =
       Boolean(isReseller) || Boolean(groupName && /reseller|grosir/i.test(groupName))
 
-    // Normalisasi No Telepon
-    const cleanPhone = (customerPhone || '').replace(/\D/g, '')
+    // Normalisasi No Telepon (abaikan nomor jika reply diarahkan ke pesan struk bot)
+    const cleanPhone = isBotReceipt ? '' : (customerPhone || '').replace(/\D/g, '')
 
     // Ambil data penting secara paralel menggunakan Promise.all untuk kecepatan maksimal
     const [adminUser, existingCustomer, storeSetting, allProducts] = await Promise.all([
       prisma.user.findFirst({ where: { role: { in: ['ADMIN', 'OWNER'] }, isActive: true } }).then((u) => u || prisma.user.findFirst()),
       cleanPhone ? prisma.customer.findFirst({ where: { phone: { contains: cleanPhone } } }) : Promise.resolve(null),
       prisma.store.findFirst({ select: { geminiApiKey: true, receiptPrefix: true } }),
-      action === 'proses' || action === 'done' ? prisma.product.findMany({ where: { isActive: true } }) : Promise.resolve([]),
+      action === 'proses' || action === 'done' || action === 'selesai'
+        ? prisma.product.findMany({ where: { isActive: true } })
+        : Promise.resolve([]),
     ])
 
     if (!adminUser) {
@@ -346,9 +765,11 @@ export async function POST(request: NextRequest) {
       )
     }
 
-    // Ambil / Buat Pelanggan (Customer)
+    // Ambil / Buat Pelanggan (Customer) — jangan membuat pelanggan dari pesan bot / aksi batal tanpa pelanggan
     let customer: any = existingCustomer
-    if (cleanPhone && !customer) {
+    const shouldCreateCustomer =
+      action === 'proses' || (action === 'done' && !isBotReceipt && !explicitReceiptNo)
+    if (cleanPhone && !customer && shouldCreateCustomer) {
       const isNameOnlyDigits = customerName && /^\d+$/.test(customerName.trim())
       let displayName = ''
 
@@ -421,147 +842,28 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      let matchedProduct: any = null
-      let aiReasoning = ''
+      const resolved = await resolveOrderProduct({
+        note,
+        requestedPrice,
+        requestedProductName,
+        allProducts,
+        geminiApiKey,
+        isResellerOrder,
+        paymentAnalysis,
+        allowAutoCreateProduct: true,
+        adminManualPrice: body.adminManualPrice,
+      })
 
-      // 1. Coba Prediksi dengan Google Gemini AI (Jika API Key tersedia)
-      if (geminiApiKey) {
-        try {
-          const nominalHint = paymentAnalysis?.amount ? `, nominal struk: Rp ${paymentAnalysis.amount}` : ''
-          const aiInputText = requestedProductName
-            ? `${note} (kandidat: ${requestedProductName}${nominalHint})`
-            : (paymentAnalysis?.amount ? `${note} (nominal struk: Rp ${paymentAnalysis.amount})` : note)
-
-          const aiResult = await predictProductWithGemini(
-            aiInputText,
-            allProducts,
-            geminiApiKey,
-            isResellerOrder
-          )
-
-          if (aiResult?.matchedProduct && aiResult.confidence >= 0.65) {
-            matchedProduct = aiResult.matchedProduct
-            aiReasoning = aiResult.reasoning
-            console.log(
-              `[Gemini AI Prediction Success] Produk Cocok: "${matchedProduct.name}" (Confidence: ${aiResult.confidence}) Alasan: ${aiReasoning}`
-            )
-          }
-        } catch (aiErr: any) {
-          console.warn('[Gemini AI Prediction Warning]:', aiErr.message)
-        }
-      }
-
-      // 2. Fallback: Gunakan Pencocokan Berbasis Aturan jika AI tidak aktif atau confidence rendah
-      if (!matchedProduct) {
-        matchedProduct = matchProduct(
-          requestedProductName ? `${requestedProductName} ${note}` : note,
-          requestedPrice,
-          allProducts,
-          isResellerOrder
-        )
-      }
-
-      // Jika belum cocok di database, dan ada nama produk (misal dari list.json):
-      if (!matchedProduct && requestedProductName) {
-        // Cek apakah ada yang namanya sama persis
-        matchedProduct = allProducts.find(
-          (p) => p.name.toLowerCase() === requestedProductName.toLowerCase()
-        )
-
-        // Jika benar-benar belum pernah didaftarkan ke Web POS, daftarkan otomatis!
-        if (!matchedProduct) {
-          const autoSku = 'BOT-' + Math.random().toString(36).substring(2, 8).toUpperCase()
-          matchedProduct = await prisma.product.create({
-            data: {
-              name: requestedProductName,
-              sku: autoSku,
-              sellPrice: requestedPrice || 0,
-              buyPrice: 0, // Admin tinggal atur modal / HPP di web kasir kapan saja
-              unit: 'AKUN',
-              stock: 999,
-              manageStock: false,
-              isActive: true,
-            },
-          })
-        }
-      }
-
-      // Jika tetap belum cocok (misal order teks bebas tanpa nama produk), gunakan fallback WA-CUSTOM
-      if (!matchedProduct) {
-        matchedProduct = await prisma.product.findFirst({
-          where: { sku: 'WA-CUSTOM' },
-        })
-
-        if (!matchedProduct) {
-          matchedProduct = await prisma.product.create({
-            data: {
-              name: 'PESANAN WHATSAPP (CUSTOM)',
-              sku: 'WA-CUSTOM',
-              sellPrice: requestedPrice || 0,
-              buyPrice: 0,
-              unit: 'AKUN',
-              stock: 999,
-              manageStock: false,
-              isActive: true,
-            },
-          })
-        }
-      }
+      const {
+        matchedProduct,
+        finalProductName,
+        targetQuantity,
+        finalUnitPrice,
+        finalTotalPrice,
+        effectiveBuyPrice,
+      } = resolved
 
       const newReceiptNo = generateReceiptNo(storeSetting?.receiptPrefix || 'RDM')
-      const baseUnitPrice = matchedProduct.sellPrice || 0
-      const textQty = extractQuantity(note)
-
-      // Tentukan harga satuan efektif:
-      // Prioritas 1: requestedPrice (dari bot/list.json atau input manual admin)
-      // Prioritas 2: baseUnitPrice (dari katalog Web POS)
-      const effectiveUnitPrice =
-        requestedPrice !== null && requestedPrice > 0
-          ? requestedPrice
-          : (baseUnitPrice > 0 ? baseUnitPrice : 0)
-
-      // Kuantitas dasar
-      let targetQuantity = textQty && textQty >= 1 ? textQty : 1
-      let finalUnitPrice = effectiveUnitPrice
-      let finalTotalPrice = effectiveUnitPrice * targetQuantity
-
-      // Jika AI Vision berhasil membaca nominal struk transfer asli:
-      if (
-        paymentAnalysis?.isValidProof &&
-        paymentAnalysis.amount &&
-        paymentAnalysis.amount > 0 &&
-        !body.adminManualPrice
-      ) {
-        const receiptTotal = paymentAnalysis.amount
-
-        if (textQty && textQty >= 2) {
-          // Pembeli transfer dengan kuantitas >= 2 di catatan
-          targetQuantity = textQty
-          finalUnitPrice = Math.round(receiptTotal / textQty)
-          finalTotalPrice = receiptTotal
-        } else if (effectiveUnitPrice > 0) {
-          const quotient = Math.floor(receiptTotal / effectiveUnitPrice)
-          const remainder = receiptTotal % effectiveUnitPrice
-
-          if (remainder === 0 && quotient >= 2) {
-            // Nominal struk adalah kelipatan pas dari harga satuan
-            targetQuantity = quotient
-            finalUnitPrice = effectiveUnitPrice
-            finalTotalPrice = receiptTotal
-          } else {
-            // Nominal struk 1 unit atau borongan
-            targetQuantity = 1
-            finalUnitPrice = receiptTotal
-            finalTotalPrice = receiptTotal
-          }
-        } else {
-          targetQuantity = 1
-          finalUnitPrice = receiptTotal
-          finalTotalPrice = receiptTotal
-        }
-      }
-
-      const finalProductName = requestedProductName || matchedProduct.name
 
       let paymentMethod = detectPaymentMethod(note)
       if (paymentAnalysis?.sourceMethod && paymentAnalysis.sourceMethod !== 'LAINNYA') {
@@ -572,46 +874,56 @@ export async function POST(request: NextRequest) {
       const paymentDetailNote = paymentAnalysis?.summary ? ` [💳 ${paymentAnalysis.summary}]` : ''
       const txNote = `[WA Bot${isResellerOrder ? ' (Reseller)' : ''}] ${groupName ? `(${groupName}) ` : ''}${note || 'Pesanan WhatsApp'}${qtyBadge}${paymentDetailNote}`
 
-      // Cek apakah pelanggan sudah memiliki transaksi PENDING (misal sebelumnya tercatat WA-CUSTOM / Rp 0)
+      // Hanya update transaksi PENDING yang berasal dari ID pesan WhatsApp yang SAMA persis
+      // (mencegah 3 bukti bayar berbeda milik pelanggan yang sama saling menimpa!)
       let existingPendingTx: any = null
-      if (customer?.id) {
+      let shouldUpdatePending = false
+
+      if (quotedMsgId) {
         existingPendingTx = await prisma.transaction.findFirst({
           where: {
-            customerId: customer.id,
+            waMsgId: quotedMsgId,
             status: 'PENDING',
           },
           orderBy: { createdAt: 'desc' },
           include: { items: true },
         })
+        shouldUpdatePending = Boolean(existingPendingTx)
+      } else if (customer?.id) {
+        existingPendingTx = await prisma.transaction.findFirst({
+          where: {
+            customerId: customer.id,
+            waMsgId: null,
+            status: 'PENDING',
+          },
+          orderBy: { createdAt: 'desc' },
+          include: { items: true },
+        })
+        shouldUpdatePending = Boolean(
+          existingPendingTx &&
+            (existingPendingTx.total === 0 ||
+              existingPendingTx.items.some(
+                (it: any) =>
+                  it.productName.toUpperCase().includes('CUSTOM') ||
+                  it.price === 0
+              ))
+        )
       }
-
-      // Deteksi jika transaksi PENDING tersebut adalah custom / Rp 0 yang perlu diperbarui
-      const isCustomPending = Boolean(
-        existingPendingTx &&
-          (existingPendingTx.total === 0 ||
-            existingPendingTx.items.some(
-              (it: any) =>
-                it.productName.toUpperCase().includes('CUSTOM') ||
-                it.price === 0 ||
-                it.productId === matchedProduct.id
-            ))
-      )
 
       let transaction: any = null
 
-      if (isCustomPending && existingPendingTx) {
+      if (shouldUpdatePending && existingPendingTx) {
         // Kembalikan akun lama jika sebelumnya sempat terkunci
         await prisma.digitalAccount.updateMany({
           where: { transactionId: existingPendingTx.id },
           data: { status: 'AVAILABLE', transactionId: null, soldAt: null },
         })
 
-        // Hapus item lama yang bernilai custom/0
+        // Hapus item lama yang diperbarui
         await prisma.transactionItem.deleteMany({
           where: { transactionId: existingPendingTx.id },
         })
 
-        // Perbarui data transaksi yang sudah ada (tidak bikin duplikat)
         transaction = await prisma.transaction.update({
           where: { id: existingPendingTx.id },
           data: {
@@ -620,6 +932,7 @@ export async function POST(request: NextRequest) {
             paymentMethod,
             paymentAmount: finalTotalPrice,
             note: txNote,
+            waMsgId: quotedMsgId || existingPendingTx.waMsgId || null,
             items: {
               create: [
                 {
@@ -627,7 +940,7 @@ export async function POST(request: NextRequest) {
                   productName: finalProductName,
                   quantity: targetQuantity,
                   price: finalUnitPrice,
-                  buyPrice: matchedProduct?.buyPrice || 0,
+                  buyPrice: effectiveBuyPrice,
                   subtotal: finalTotalPrice,
                 },
               ],
@@ -652,6 +965,7 @@ export async function POST(request: NextRequest) {
             changeAmount: 0,
             status: 'PENDING',
             note: txNote,
+            waMsgId: quotedMsgId,
             items: {
               create: [
                 {
@@ -659,7 +973,7 @@ export async function POST(request: NextRequest) {
                   productName: finalProductName,
                   quantity: targetQuantity,
                   price: finalUnitPrice,
-                  buyPrice: matchedProduct?.buyPrice || 0, // Kunci HPP pada detik pesanan masuk
+                  buyPrice: effectiveBuyPrice, // Kunci HPP pada detik pesanan masuk
                   subtotal: finalTotalPrice,
                 },
               ],
@@ -698,7 +1012,6 @@ export async function POST(request: NextRequest) {
 
         if (availableAccounts.length > 0) {
           const accountIds = availableAccounts.map((a) => a.id)
-          // Kunci akun untuk transaksi ini & ubah status menjadi SOLD
           await prisma.digitalAccount.updateMany({
             where: { id: { in: accountIds } },
             data: {
@@ -757,14 +1070,14 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({
         success: true,
         action: 'proses',
-        isUpdated: Boolean(isCustomPending),
+        isUpdated: Boolean(shouldUpdatePending),
         receiptNo: transaction.receiptNo,
         productName: finalProductName,
         price: finalTotalPrice,
         unitPrice: finalUnitPrice,
         quantity: targetQuantity,
         customerName: customer?.name || customerPhone,
-        customerPhone: cleanPhone,
+        customerPhone: customer?.phone || cleanPhone,
         status: 'PENDING',
         paymentMethod,
         paymentAnalysis: paymentAnalysis
@@ -802,46 +1115,23 @@ export async function POST(request: NextRequest) {
       /\b(reff?und|refund|kembali\s*dana|batal)\b/i.test(note || '')
 
     if (isRefundAction) {
-      let targetTx: any = null
+      const requestedPrice =
+        body.price && typeof body.price === 'number' && body.price > 0
+          ? body.price
+          : extractPrice(note)
 
-      if (receiptNo) {
-        targetTx = await prisma.transaction.findFirst({
-          where: { receiptNo },
-          include: { items: true, customer: true },
-        })
-      }
+      const found = await findTargetTransaction({
+        receiptNo: explicitReceiptNo,
+        quotedMsgId,
+        customerId: customer?.id || null,
+        cleanPhone,
+        note,
+        price: requestedPrice,
+        isBotReceipt,
+        statuses: ['PENDING', 'COMPLETED'],
+      })
 
-      // Prioritas 1: Cari transaksi PENDING terbaru pelanggan
-      if (!targetTx && customer?.id) {
-        targetTx = await prisma.transaction.findFirst({
-          where: { customerId: customer.id, status: 'PENDING' },
-          orderBy: { createdAt: 'desc' },
-          include: { items: true, customer: true },
-        })
-      }
-
-      if (!targetTx && cleanPhone) {
-        targetTx = await prisma.transaction.findFirst({
-          where: {
-            customer: { phone: { contains: cleanPhone } },
-            status: 'PENDING',
-          },
-          orderBy: { createdAt: 'desc' },
-          include: { items: true, customer: true },
-        })
-      }
-
-      // Prioritas 2: Jika tidak ada yang pending tapi ada transaksi terakhir (misal refund transaksi lunas)
-      if (!targetTx && cleanPhone) {
-        targetTx = await prisma.transaction.findFirst({
-          where: {
-            customer: { phone: { contains: cleanPhone } },
-            status: { in: ['PENDING', 'COMPLETED'] },
-          },
-          orderBy: { createdAt: 'desc' },
-          include: { items: true, customer: true },
-        })
-      }
+      const targetTx = found?.tx || null
 
       if (!targetTx) {
         return NextResponse.json(
@@ -851,6 +1141,21 @@ export async function POST(request: NextRequest) {
           },
           { status: 404 }
         )
+      }
+
+      if (targetTx.status === 'VOIDED') {
+        return NextResponse.json({
+          success: true,
+          action: 'refund',
+          alreadyVoided: true,
+          receiptNo: targetTx.receiptNo,
+          productName: targetTx.items[0]?.productName || 'Produk',
+          total: targetTx.total,
+          customerName: targetTx.customer?.name || cleanPhone,
+          customerPhone: targetTx.customer?.phone || cleanPhone,
+          status: 'VOIDED',
+          message: 'Pesanan ini sudah berstatus dibatalkan (VOIDED)',
+        })
       }
 
       // Kembalikan akun digital yang terkunci untuk transaksi ini jika ada
@@ -900,6 +1205,7 @@ export async function POST(request: NextRequest) {
         productName: updated.items[0]?.productName || 'Produk',
         total: updated.total,
         customerName: updated.customer?.name || cleanPhone,
+        customerPhone: updated.customer?.phone || cleanPhone,
         status: 'VOIDED',
         message: 'Pesanan berhasil DIREFUND / DIBATALKAN dan stok akun telah dikembalikan',
       })
@@ -909,39 +1215,64 @@ export async function POST(request: NextRequest) {
     // AKSI: DONE (Ubah Status Menjadi Selesai / COMPLETED)
     // =========================================================================
     if (action === 'done' || action === 'selesai') {
-      let pendingTx: any = null
+      const extractedPrice = extractPrice(note)
+      let requestedPrice =
+        body.price && typeof body.price === 'number' && body.price > 0
+          ? body.price
+          : extractedPrice !== null && extractedPrice > 0
+            ? extractedPrice
+            : null
 
-      if (receiptNo) {
-        pendingTx = await prisma.transaction.findFirst({
-          where: { receiptNo, status: 'PENDING' },
-          include: { items: true, customer: true },
-        })
-      }
+      const found = await findTargetTransaction({
+        receiptNo: explicitReceiptNo,
+        quotedMsgId,
+        customerId: customer?.id || null,
+        cleanPhone,
+        note,
+        price: requestedPrice,
+        isBotReceipt,
+        statuses: ['PENDING'],
+      })
 
-      if (!pendingTx && customer?.id) {
-        pendingTx = await prisma.transaction.findFirst({
-          where: { customerId: customer.id, status: 'PENDING' },
-          orderBy: { createdAt: 'desc' },
-          include: { items: true, customer: true },
-        })
-      }
+      const targetTx = found?.tx || null
 
-      if (!pendingTx && cleanPhone) {
-        // Cari lewat customer phone langsung
-        pendingTx = await prisma.transaction.findFirst({
-          where: {
-            customer: { phone: { contains: cleanPhone } },
-            status: 'PENDING',
-          },
-          orderBy: { createdAt: 'desc' },
-          include: { items: true, customer: true },
-        })
-      }
+      if (targetTx) {
+        if (targetTx.status === 'COMPLETED') {
+          const firstItem = targetTx.items[0]
+          return NextResponse.json({
+            success: true,
+            action: 'done',
+            alreadyCompleted: true,
+            receiptNo: targetTx.receiptNo,
+            productName: firstItem?.productName || 'Produk',
+            total: targetTx.total,
+            price: targetTx.total,
+            unitPrice: firstItem?.price || targetTx.total,
+            quantity: firstItem?.quantity || 1,
+            customerName: targetTx.customer?.name || customerPhone,
+            customerPhone: targetTx.customer?.phone || cleanPhone,
+            status: 'COMPLETED',
+            hasStockManagement: false,
+            accountData: null,
+            snk: null,
+            accountCount: 0,
+            message: 'Transaksi ini sudah berstatus COMPLETED sebelumnya',
+          })
+        }
 
-      if (pendingTx) {
+        if (targetTx.status === 'VOIDED') {
+          return NextResponse.json(
+            {
+              success: false,
+              error: `Transaksi #${targetTx.receiptNo} sudah dibatalkan (VOIDED) dan tidak bisa diselesaikan.`,
+            },
+            { status: 404 }
+          )
+        }
+
         // Jika HPP saat pending masih 0 dan di master produk sekarang sudah ada HPP,
         // kunci HPP sekarang di detik transaksi dinyatakan COMPLETED
-        for (const item of pendingTx.items) {
+        for (const item of targetTx.items) {
           if (!item.buyPrice || item.buyPrice === 0) {
             const p = await prisma.product.findUnique({
               where: { id: item.productId },
@@ -957,13 +1288,13 @@ export async function POST(request: NextRequest) {
         }
 
         const updated = await prisma.transaction.update({
-          where: { id: pendingTx.id },
+          where: { id: targetTx.id },
           data: { status: 'COMPLETED' },
           include: { items: true, customer: true },
         })
 
         const assignedAccounts = await prisma.digitalAccount.findMany({
-          where: { transactionId: pendingTx.id },
+          where: { transactionId: targetTx.id },
           include: { product: true },
         })
 
@@ -987,6 +1318,7 @@ export async function POST(request: NextRequest) {
           unitPrice: firstItem?.price || updated.total,
           quantity: firstItem?.quantity || 1,
           customerName: updated.customer?.name || customerPhone,
+          customerPhone: updated.customer?.phone || cleanPhone,
           status: 'COMPLETED',
           hasStockManagement: assignedAccounts.length > 0,
           accountData: formattedAccountData,
@@ -996,21 +1328,25 @@ export async function POST(request: NextRequest) {
         })
       }
 
-      // Jika tidak ada transaksi pending sebelumnya, langsung buatkan transaksi COMPLETED
-      const extractedPrice = extractPrice(note)
-      const requestedPrice =
-        body.price && typeof body.price === 'number' && body.price > 0
-          ? body.price
-          : extractedPrice !== null && extractedPrice > 0
-            ? extractedPrice
-            : null
+      // Jangan pernah membuat transaksi baru jika pesan yang direply adalah kartu faktur bot
+      if (isBotReceipt) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: explicitReceiptNo
+              ? `Tidak ditemukan transaksi PENDING untuk nomor faktur ${explicitReceiptNo}.`
+              : 'Tidak ditemukan transaksi PENDING untuk pesan struk bot ini.',
+          },
+          { status: 404 }
+        )
+      }
 
+      // Jika tidak ada transaksi pending sebelumnya, langsung buatkan transaksi COMPLETED
       const requestedProductName =
         body.productName && typeof body.productName === 'string' && body.productName.trim()
           ? body.productName.trim()
           : ''
 
-      // Ambil API Key Gemini (dari setting database toko, env, atau payload request)
       const geminiApiKey =
         body.geminiApiKey ||
         storeSetting?.geminiApiKey ||
@@ -1018,74 +1354,28 @@ export async function POST(request: NextRequest) {
         request.headers.get('x-gemini-key') ||
         null
 
-      let matchedProduct: any = null
-      let aiReasoning = ''
+      const resolved = await resolveOrderProduct({
+        note,
+        requestedPrice,
+        requestedProductName,
+        allProducts,
+        geminiApiKey,
+        isResellerOrder,
+        paymentAnalysis: null,
+        allowAutoCreateProduct: true,
+      })
 
-      // 1. Coba Prediksi dengan Google Gemini AI (Jika API Key tersedia)
-      if (geminiApiKey) {
-        try {
-          const aiInputText = requestedProductName
-            ? `${note} (kandidat: ${requestedProductName})`
-            : note
-
-          const aiResult = await predictProductWithGemini(
-            aiInputText,
-            allProducts,
-            geminiApiKey,
-            isResellerOrder
-          )
-
-          if (aiResult?.matchedProduct && aiResult.confidence >= 0.65) {
-            matchedProduct = aiResult.matchedProduct
-            aiReasoning = aiResult.reasoning
-            console.log(
-              `[Gemini AI Prediction Success] Produk Cocok: "${matchedProduct.name}" (Confidence: ${aiResult.confidence}) Alasan: ${aiReasoning}`
-            )
-          }
-        } catch (aiErr: any) {
-          console.warn('[Gemini AI Prediction Warning]:', aiErr.message)
-        }
-      }
-
-      // 2. Fallback: Gunakan Pencocokan Berbasis Aturan jika AI tidak aktif atau confidence rendah
-      if (!matchedProduct) {
-        matchedProduct = matchProduct(
-          requestedProductName ? `${requestedProductName} ${note}` : note,
-          requestedPrice,
-          allProducts,
-          isResellerOrder
-        )
-      }
-
-      if (!matchedProduct && requestedProductName) {
-        matchedProduct = allProducts.find(
-          (p) => p.name.toLowerCase() === requestedProductName.toLowerCase()
-        )
-
-        if (!matchedProduct) {
-          const autoSku = 'BOT-' + Math.random().toString(36).substring(2, 8).toUpperCase()
-          matchedProduct = await prisma.product.create({
-            data: {
-              name: requestedProductName,
-              sku: autoSku,
-              sellPrice: requestedPrice || 0,
-              buyPrice: 0,
-              unit: 'AKUN',
-              stock: 999,
-              manageStock: false,
-              isActive: true,
-            },
-          })
-        }
-      }
-
-      const finalPrice =
-        requestedPrice !== null && requestedPrice > 0
-          ? requestedPrice
-          : matchedProduct?.sellPrice || 0
+      const {
+        matchedProduct,
+        finalProductName,
+        targetQuantity,
+        finalUnitPrice,
+        finalTotalPrice,
+        effectiveBuyPrice,
+      } = resolved
 
       // JANGAN PERNAH membuat transaksi bodong Rp 0 jika tidak ada pesanan pending
-      if (!matchedProduct || finalPrice === 0) {
+      if (!matchedProduct || finalTotalPrice === 0) {
         return NextResponse.json(
           {
             success: false,
@@ -1095,9 +1385,6 @@ export async function POST(request: NextRequest) {
         )
       }
 
-      const finalProductName =
-        requestedProductName || matchedProduct?.name || 'Pesanan Langsung'
-
       const newReceiptNo = generateReceiptNo(storeSetting?.receiptPrefix || 'RDM')
 
       const directCompleted = await prisma.transaction.create({
@@ -1105,27 +1392,26 @@ export async function POST(request: NextRequest) {
           receiptNo: newReceiptNo,
           userId: adminUser.id,
           customerId: customer?.id || null,
-          subtotal: finalPrice,
-          total: finalPrice,
+          subtotal: finalTotalPrice,
+          total: finalTotalPrice,
           paymentMethod: detectPaymentMethod(note),
-          paymentAmount: finalPrice,
+          paymentAmount: finalTotalPrice,
           changeAmount: 0,
           status: 'COMPLETED',
           note: `[WA Bot Langsung Selesai${isResellerOrder ? ' (Reseller)' : ''}] ${note || ''}`,
-          items: matchedProduct
-            ? {
-              create: [
-                {
-                  productId: matchedProduct.id,
-                  productName: finalProductName,
-                  quantity: 1,
-                  price: finalPrice,
-                  buyPrice: matchedProduct?.buyPrice || 0, // Kunci HPP transaksi
-                  subtotal: finalPrice,
-                },
-              ],
-            }
-            : undefined,
+          waMsgId: quotedMsgId,
+          items: {
+            create: [
+              {
+                productId: matchedProduct.id,
+                productName: finalProductName,
+                quantity: targetQuantity,
+                price: finalUnitPrice,
+                buyPrice: effectiveBuyPrice,
+                subtotal: finalTotalPrice,
+              },
+            ],
+          },
         },
         include: { items: true, customer: true },
       })
@@ -1135,8 +1421,12 @@ export async function POST(request: NextRequest) {
         action: 'done',
         receiptNo: directCompleted.receiptNo,
         productName: finalProductName,
-        total: finalPrice,
+        total: finalTotalPrice,
+        price: finalTotalPrice,
+        unitPrice: finalUnitPrice,
+        quantity: targetQuantity,
         customerName: customer?.name || customerPhone,
+        customerPhone: customer?.phone || cleanPhone,
         status: 'COMPLETED',
         message: 'Transaksi baru langsung dicatat sebagai COMPLETED di Web POS',
       })
