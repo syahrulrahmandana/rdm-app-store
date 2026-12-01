@@ -47,6 +47,43 @@ function safeParseGeminiJson(rawText: string): any | null {
   }
 }
 
+function inferProductDurationLabel(name: string): string {
+  const s = (name || '').toLowerCase()
+  if (/\b(lifetime|selamanya|permanen)\b/i.test(s)) return 'Lifetime'
+
+  const umMatch = s.match(/\b\d+\s*u\s*(\d+)\s*m\b/i)
+  if (umMatch) {
+    const w = parseInt(umMatch[1], 10)
+    return `${w} Minggu (${w * 7} Hari) [BUKAN BULAN]`
+  }
+
+  const ubMatch = s.match(/\b\d+\s*u\s*(\d+)\s*b\b/i)
+  if (ubMatch) {
+    const m = parseInt(ubMatch[1], 10)
+    return `${m} Bulan (${m * 30} Hari)`
+  }
+
+  const yMatch = s.match(/\b(\d+)\s*(?:tahun|thn|th|years?|y)\b/i)
+  if (yMatch) return `${parseInt(yMatch[1], 10)} Tahun`
+
+  const bMatch = s.match(/\b(\d+)\s*(?:bulan|bln|months?|mo|b)\b/i)
+  if (bMatch) {
+    const m = parseInt(bMatch[1], 10)
+    return `${m} Bulan (${m * 30} Hari)`
+  }
+
+  const wMatch = s.match(/\b(\d+)\s*(?:minggu|mgg|mg|weeks?|wk|wks|w)\b/i)
+  if (wMatch) {
+    const w = parseInt(wMatch[1], 10)
+    return `${w} Minggu (${w * 7} Hari)`
+  }
+
+  const dMatch = s.match(/\b(\d+)\s*(?:hari|haru|hr|days?|d)\b/i)
+  if (dMatch) return `${parseInt(dMatch[1], 10)} Hari`
+
+  return '-'
+}
+
 export async function predictProductWithGemini(
   note: string,
   products: ProductCandidate[],
@@ -64,6 +101,7 @@ export async function predictProductWithGemini(
       .map((p) => ({
         id: p.id,
         name: p.name,
+        duration: inferProductDurationLabel(p.name),
         price: p.sellPrice,
         category: p.category || '-',
       }))
