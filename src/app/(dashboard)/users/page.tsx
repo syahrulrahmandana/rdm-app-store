@@ -27,13 +27,8 @@ export default function UsersPage() {
   const [role, setRole] = useState('KASIR')
   const [submitting, setSubmitting] = useState(false)
 
-  useEffect(() => {
-    fetchUsers()
-  }, [])
-
   const fetchUsers = async () => {
     try {
-      setLoading(true)
       const res = await fetch('/api/users')
       const data = await res.json()
       if (res.ok) {
@@ -41,12 +36,35 @@ export default function UsersPage() {
       } else {
         toast.error(data.error || 'Gagal memuat pengguna')
       }
-    } catch (e) {
+    } catch {
       toast.error('Kesalahan koneksi saat memuat pengguna')
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetch('/api/users')
+        const data = await res.json()
+        if (!active) return
+        if (res.ok) {
+          setUsers(data)
+        } else {
+          toast.error(data.error || 'Gagal memuat pengguna')
+        }
+      } catch {
+        if (active) toast.error('Kesalahan koneksi saat memuat pengguna')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleOpenAddModal = () => {
     setEditingUser(null)

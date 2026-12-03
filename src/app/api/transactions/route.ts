@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { generateReceiptNo } from '@/lib/utils'
-import { getServerSession } from 'next-auth'
-import { authOptions } from '@/lib/auth'
+import { requireSession } from '@/lib/api-auth'
+import { calculateOrderPoints } from '@/lib/customer-points'
 
 export async function GET(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { searchParams } = new URL(request.url)
     const page = parseInt(searchParams.get('page') || '1')
@@ -73,8 +76,14 @@ export async function GET(request: NextRequest) {
 }
 
 export async function POST(request: NextRequest) {
+  const { session, error } = await requireSession()
+  if (error) return error
+
   try {
     const body = await request.json()
+    if (!Array.isArray(body.items) || body.items.length === 0) {
+      return NextResponse.json({ error: 'Item transaksi wajib diisi' }, { status: 400 })
+    }
     const productIds = body.items.map((i: any) => i.productId).filter(Boolean)
 
     // Ambil data store prefix dan snapshot produk secara paralel
@@ -89,7 +98,7 @@ export async function POST(request: NextRequest) {
     const receiptNo = generateReceiptNo(store?.receiptPrefix || 'RDM')
     const productMap = new Map(dbProducts.map((p) => [p.id, p]))
 
-    // Pastikan userId valid dan terdaftar di database (mencegah error Foreign Key 'system' saat session browser loading)
+    // Pastikan userId valid dan terdaftar di database
     let validUserId = body.userId
     let userExists = null
     if (validUserId && validUserId !== 'system') {
@@ -99,16 +108,11 @@ export async function POST(request: NextRequest) {
       })
     }
 
-    if (!userExists) {
-      try {
-        const session = await getServerSession(authOptions)
-        if (session?.user?.id) {
-          userExists = await prisma.user.findUnique({
-            where: { id: session.user.id },
-            select: { id: true },
-          })
-        }
-      } catch (e) { }
+    if (!userExists && session.user?.id) {
+      userExists = await prisma.user.findUnique({
+        where: { id: session.user.id },
+        select: { id: true },
+      })
     }
 
     if (!userExists) {
@@ -126,60 +130,101 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Tidak ditemukan user aktif untuk mencatat transaksi' }, { status: 400 })
     }
 
-    // Create transaction
-    const transaction = await prisma.transaction.create({
-      data: {
-        receiptNo,
-        userId: validUserId,
-        customerId: body.customerId || null,
-        subtotal: body.subtotal,
-        discount: body.discount || 0,
-        discountType: body.discountType || 'nominal',
-        tax: body.tax || 0,
-        total: body.total,
-        paymentMethod: body.paymentMethod || 'CASH',
-        paymentAmount: body.paymentAmount,
-        changeAmount: body.changeAmount || 0,
-        note: body.note || null,
-        status: 'COMPLETED',
-        items: {
-          create: body.items.map((item: any) => {
-            const currentBuyPrice =
-              productMap.get(item.productId)?.buyPrice ??
-              (typeof item.buyPrice === 'number' ? item.buyPrice : 0)
-            return {
-              productId: item.productId,
-              productName: item.name,
-              quantity: item.quantity,
-              price: item.price,
-              buyPrice: currentBuyPrice, // Snapshot HPP terkunci di detik transaksi
-              discount: item.discount || 0,
-              subtotal: (item.price - (item.discount || 0)) * item.quantity,
-            }
-          }),
+    // Create transaction & update stock atomically
+    const result = await prisma.$transaction(async (tx) => {
+      const transaction = await tx.transaction.create({
+        data: {
+          receiptNo,
+          userId: validUserId,
+          customerId: body.customerId || null,
+          subtotal: body.subtotal,
+          discount: body.discount || 0,
+          discountType: body.discountType || 'nominal',
+          tax: body.tax || 0,
+          total: body.total,
+          paymentMethod: body.paymentMethod || 'CASH',
+          paymentAmount: body.paymentAmount,
+          changeAmount: body.changeAmount || 0,
+          note: body.note || null,
+          status: 'COMPLETED',
+          items: {
+            create: body.items.map((item: any) => {
+              const currentBuyPrice =
+                productMap.get(item.productId)?.buyPrice ??
+                (typeof item.buyPrice === 'number' ? item.buyPrice : 0)
+              return {
+                productId: item.productId,
+                productName: item.name,
+                quantity: item.quantity,
+                price: item.price,
+                buyPrice: currentBuyPrice,
+                discount: item.discount || 0,
+                subtotal: (item.price - (item.discount || 0)) * item.quantity,
+              }
+            }),
+          },
         },
-      },
-      include: {
-        items: true,
-        user: { select: { name: true } },
-        customer: { select: { name: true } },
-      },
-    })
-
-    // Update stock for each item
-    for (const item of body.items) {
-      const prod = await prisma.product.findUnique({
-        where: { id: item.productId },
-        select: { manageStock: true }
+        include: {
+          items: true,
+          user: { select: { name: true } },
+          customer: { select: { name: true } },
+        },
       })
 
-      if (prod?.manageStock) {
-        await prisma.product.update({
+      // Update stock & konsumsi Digital Account Vault jika produk memiliki brankas akun
+      for (const item of body.items) {
+        const prod = await tx.product.findUnique({
           where: { id: item.productId },
-          data: { stock: { decrement: item.quantity } },
+          select: { id: true, name: true, manageStock: true, stock: true },
         })
 
-        await prisma.stockMovement.create({
+        if (!prod?.manageStock) continue
+
+        const totalVaultCount = await tx.digitalAccount.count({
+          where: { productId: item.productId },
+        })
+
+        if (totalVaultCount > 0) {
+          const availableAccounts = await tx.digitalAccount.findMany({
+            where: { productId: item.productId, status: 'AVAILABLE' },
+            take: item.quantity,
+            orderBy: { createdAt: 'asc' },
+          })
+
+          if (availableAccounts.length < item.quantity) {
+            throw new Error(
+              `Stok akun digital "${prod.name}" hanya tersisa ${availableAccounts.length} akun`
+            )
+          }
+
+          await tx.digitalAccount.updateMany({
+            where: { id: { in: availableAccounts.map((a) => a.id) } },
+            data: {
+              status: 'SOLD',
+              transactionId: transaction.id,
+              soldAt: new Date(),
+            },
+          })
+
+          const remaining = await tx.digitalAccount.count({
+            where: { productId: item.productId, status: 'AVAILABLE' },
+          })
+
+          await tx.product.update({
+            where: { id: item.productId },
+            data: { stock: remaining },
+          })
+        } else {
+          if (prod.stock < item.quantity) {
+            throw new Error(`Stok "${prod.name}" tidak mencukupi (sisa ${prod.stock})`)
+          }
+          await tx.product.update({
+            where: { id: item.productId },
+            data: { stock: { decrement: item.quantity } },
+          })
+        }
+
+        await tx.stockMovement.create({
           data: {
             productId: item.productId,
             type: 'SALE',
@@ -190,22 +235,34 @@ export async function POST(request: NextRequest) {
           },
         })
       }
-    }
 
-    // Add customer points
-    if (body.customerId) {
-      const pointsEarned = Math.floor(body.total / 10000)
-      if (pointsEarned > 0) {
-        await prisma.customer.update({
-          where: { id: body.customerId },
-          data: { points: { increment: pointsEarned } },
-        })
+      // Add customer points (Opsi B: 1 poin per item/qty produk)
+      if (body.customerId) {
+        const pointsEarned = calculateOrderPoints(body.items)
+        if (pointsEarned > 0) {
+          await tx.customer.update({
+            where: { id: body.customerId },
+            data: { points: { increment: pointsEarned } },
+          })
+        }
       }
-    }
 
-    return NextResponse.json(transaction, { status: 201 })
-  } catch (error) {
+      return tx.transaction.findUnique({
+        where: { id: transaction.id },
+        include: {
+          items: true,
+          user: { select: { name: true } },
+          customer: { select: { name: true } },
+          digitalAccounts: true,
+        },
+      })
+    })
+
+    return NextResponse.json(result, { status: 201 })
+  } catch (error: any) {
     console.error('Transaction POST error:', error)
-    return NextResponse.json({ error: 'Failed to create transaction' }, { status: 500 })
+    const msg = error?.message || 'Failed to create transaction'
+    const isValidation = msg.includes('Stok')
+    return NextResponse.json({ error: msg }, { status: isValidation ? 400 : 500 })
   }
 }

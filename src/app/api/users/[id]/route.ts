@@ -1,11 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 import bcrypt from 'bcryptjs'
 
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession(['ADMIN', 'OWNER'])
+  if (error) return error
+
   try {
     const { id } = await params
     const body = await request.json()
@@ -52,8 +56,17 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { session, error } = await requireSession(['ADMIN', 'OWNER'])
+  if (error) return error
+
   try {
     const { id } = await params
+    if (session.user.id === id) {
+      return NextResponse.json(
+        { error: 'Tidak dapat menonaktifkan akun yang sedang login' },
+        { status: 400 }
+      )
+    }
 
     // Soft delete by setting isActive to false
     const user = await prisma.user.update({

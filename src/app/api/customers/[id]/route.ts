@@ -1,10 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
+import { findCustomerByPhone, normalizePhone } from '@/lib/customer-points'
 
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     const body = await request.json()
@@ -13,11 +18,22 @@ export async function PUT(
       return NextResponse.json({ error: 'Nama pelanggan wajib diisi' }, { status: 400 })
     }
 
+    const cleanPhone = normalizePhone(body.phone)
+    if (cleanPhone) {
+      const duplicate = await findCustomerByPhone(prisma, cleanPhone, id)
+      if (duplicate) {
+        return NextResponse.json(
+          { error: `Nomor HP/WA ini sudah terdaftar atas nama "${duplicate.name}"` },
+          { status: 400 }
+        )
+      }
+    }
+
     const customer = await prisma.customer.update({
       where: { id },
       data: {
         name: body.name,
-        phone: body.phone || null,
+        phone: cleanPhone || null,
         email: body.email || null,
         address: body.address || null,
         points: parseInt(body.points) || 0,
@@ -35,6 +51,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
 

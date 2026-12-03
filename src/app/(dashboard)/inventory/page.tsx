@@ -132,26 +132,20 @@ export default function InventoryPage() {
   const [restockFilter, setRestockFilter] = useState<'ALL' | 'HOT_CRITICAL' | 'CRITICAL' | 'WARNING' | 'SAFE'>('ALL')
   const [restockSearch, setRestockSearch] = useState('')
 
-  useEffect(() => {
-    fetchInventory()
-    fetchRestockPredictions()
-  }, [])
-
   const fetchInventory = async () => {
-    setLoading(true)
     try {
       const res = await fetch('/api/reports?type=stock')
       const data = await res.json()
       if (data.products) {
         setProducts(data.products)
-        if (!batchSelectedProductId && data.products.length > 0) {
+        if (data.products.length > 0) {
           const firstManaged = data.products.find((p: ProductStockItem) => p.manageStock)
-          setBatchSelectedProductId(firstManaged ? firstManaged.id : data.products[0].id)
+          setBatchSelectedProductId((prev) => prev || (firstManaged ? firstManaged.id : data.products[0].id))
         }
       }
       if (data.movements) setMovements(data.movements)
       if (data.summary) setSummary(data.summary)
-    } catch (e) {
+    } catch {
       toast.error('Gagal mengambil data stok')
     } finally {
       setLoading(false)
@@ -159,7 +153,6 @@ export default function InventoryPage() {
   }
 
   const fetchRestockPredictions = async () => {
-    setLoadingRestock(true)
     try {
       const res = await fetch('/api/ai/restock-predictor')
       const json = await res.json()
@@ -176,6 +169,50 @@ export default function InventoryPage() {
       setLoadingRestock(false)
     }
   }
+
+  useEffect(() => {
+    let active = true
+      ; (async () => {
+        try {
+          const res = await fetch('/api/reports?type=stock')
+          const data = await res.json()
+          if (!active) return
+          if (data.products) {
+            setProducts(data.products)
+            if (data.products.length > 0) {
+              const firstManaged = data.products.find((p: ProductStockItem) => p.manageStock)
+              setBatchSelectedProductId((prev) => prev || (firstManaged ? firstManaged.id : data.products[0].id))
+            }
+          }
+          if (data.movements) setMovements(data.movements)
+          if (data.summary) setSummary(data.summary)
+        } catch {
+          if (active) toast.error('Gagal mengambil data stok')
+        } finally {
+          if (active) setLoading(false)
+        }
+      })()
+      ; (async () => {
+        try {
+          const res = await fetch('/api/ai/restock-predictor')
+          const json = await res.json()
+          if (active && res.ok && json.success) {
+            setRestockData({
+              items: json.items || [],
+              criticalCount: json.criticalCount || 0,
+              warningCount: json.warningCount || 0,
+            })
+          }
+        } catch (err) {
+          console.error('Failed to load restock predictions:', err)
+        } finally {
+          if (active) setLoadingRestock(false)
+        }
+      })()
+    return () => {
+      active = false
+    }
+  }, [])
 
   // Account Modal Actions (Single Product)
   const handleOpenAccountModal = async (product: ProductStockItem) => {
@@ -810,9 +847,8 @@ export default function InventoryPage() {
                           {p.manageStock ? (
                             <div>
                               <span
-                                className={`badge ${
-                                  isOut ? 'badge-red' : isLow ? 'badge-yellow' : 'badge-green'
-                                } font-mono`}
+                                className={`badge ${isOut ? 'badge-red' : isLow ? 'badge-yellow' : 'badge-green'
+                                  } font-mono`}
                                 style={{ fontWeight: 700, fontSize: 13 }}
                               >
                                 {p.stock} akun
@@ -914,13 +950,12 @@ export default function InventoryPage() {
                       <td className="font-mono">{m.product?.sku}</td>
                       <td>
                         <span
-                          className={`badge ${
-                            m.type === 'IN' || m.type === 'PURCHASE'
-                              ? 'badge-green'
-                              : m.type === 'OUT' || m.type === 'SALE'
+                          className={`badge ${m.type === 'IN' || m.type === 'PURCHASE'
+                            ? 'badge-green'
+                            : m.type === 'OUT' || m.type === 'SALE'
                               ? 'badge-red'
                               : 'badge-blue'
-                          }`}
+                            }`}
                         >
                           {m.type}
                         </span>
@@ -1452,8 +1487,8 @@ export default function InventoryPage() {
                               background: isHotCritical
                                 ? 'rgba(239, 68, 68, 0.08)'
                                 : isCritical
-                                ? 'rgba(239, 68, 68, 0.02)'
-                                : undefined,
+                                  ? 'rgba(239, 68, 68, 0.02)'
+                                  : undefined,
                               borderLeft: isHotCritical ? '3px solid var(--accent-red)' : undefined,
                             }}
                           >
@@ -1483,13 +1518,12 @@ export default function InventoryPage() {
                             </td>
                             <td>
                               <span
-                                className={`badge ${
-                                  item.currentStock <= 0
-                                    ? 'badge-red'
-                                    : item.currentStock <= 5
+                                className={`badge ${item.currentStock <= 0
+                                  ? 'badge-red'
+                                  : item.currentStock <= 5
                                     ? 'badge-yellow'
                                     : 'badge-green'
-                                } font-mono`}
+                                  } font-mono`}
                                 style={{ fontWeight: 700 }}
                               >
                                 {item.currentStock} {item.manageStock ? 'akun' : 'unit'}
@@ -1512,9 +1546,8 @@ export default function InventoryPage() {
                             </td>
                             <td>
                               <span
-                                className={`badge ${
-                                  isCritical ? 'badge-red' : isWarning ? 'badge-yellow' : 'badge-green'
-                                }`}
+                                className={`badge ${isCritical ? 'badge-red' : isWarning ? 'badge-yellow' : 'badge-green'
+                                  }`}
                                 style={{
                                   fontSize: 11,
                                   fontWeight: 700,

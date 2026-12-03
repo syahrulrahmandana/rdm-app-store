@@ -1,8 +1,12 @@
-import { NextRequest, NextResponse } from 'next/server'
+import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { predictRestockUrgency, getGeminiApiKey } from '@/lib/gemini-service'
+import { requireSession } from '@/lib/api-auth'
 
-export async function GET(request: NextRequest) {
+export async function GET() {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const daysWindow = 7
     const sinceDate = new Date(Date.now() - daysWindow * 24 * 60 * 60 * 1000)
@@ -40,7 +44,7 @@ export async function GET(request: NextRequest) {
     })
 
     const payload = products.map((p) => {
-      const liveStock = p.manageStock ? p._count.digitalAccounts : p.stock
+      const liveStock = p.stock
       return {
         id: p.id,
         name: p.name,

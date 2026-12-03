@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { formatCurrency } from '@/lib/utils'
 import {
   HiOutlinePlus,
@@ -96,34 +96,65 @@ export default function ProductsPage() {
   const [isSubmittingCat, setIsSubmittingCat] = useState(false)
   const [editingCategory, setEditingCategory] = useState<Category | null>(null)
 
-  useEffect(() => {
-    fetchProducts()
-    fetchCategories()
-  }, [search, selectedCategory])
-
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     try {
-      const res = await fetch(`/api/products?search=${search}&categoryId=${selectedCategory}`)
+      const res = await fetch(`/api/products?search=${encodeURIComponent(search)}&categoryId=${selectedCategory}`)
       const data = await res.json()
       if (data.products) {
         setProducts(data.products)
       }
-    } catch (e) {
+    } catch {
       toast.error('Gagal mengambil data produk')
     } finally {
       setLoading(false)
     }
-  }
+  }, [search, selectedCategory])
 
-  const fetchCategories = async () => {
+  const fetchCategories = useCallback(async () => {
     try {
       const res = await fetch('/api/categories')
       const data = await res.json()
-      setCategories(data)
+      if (Array.isArray(data)) setCategories(data)
     } catch (e) {
       console.error(e)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetch(`/api/products?search=${encodeURIComponent(search)}&categoryId=${selectedCategory}`)
+        const data = await res.json()
+        if (active && data.products) {
+          setProducts(data.products)
+        }
+      } catch {
+        if (active) toast.error('Gagal mengambil data produk')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [search, selectedCategory])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetch('/api/categories')
+        const data = await res.json()
+        if (active && Array.isArray(data)) setCategories(data)
+      } catch (e) {
+        console.error(e)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleOpenAdd = () => {
     setEditingProduct(null)

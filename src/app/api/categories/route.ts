@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export async function GET() {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const categories = await prisma.category.findMany({
       include: { _count: { select: { products: true } } },
@@ -9,7 +13,7 @@ export async function GET() {
     })
     return NextResponse.json(categories, {
       headers: {
-        'Cache-Control': 'public, s-maxage=30, stale-while-revalidate=120',
+        'Cache-Control': 'private, no-store',
       },
     })
   } catch (error) {
@@ -18,6 +22,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const body = await request.json()
     const category = await prisma.category.create({

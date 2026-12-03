@@ -41,26 +41,63 @@ interface DashboardData {
 
 const COLORS = ['#2196F3', '#0D47A1', '#90CAF9', '#10b981', '#00BCD4', '#8b5cf6']
 
+interface TooltipPayloadEntry {
+  name?: string
+  value?: number
+  color?: string
+}
+
+function CustomTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean
+  payload?: TooltipPayloadEntry[]
+  label?: string
+}) {
+  if (active && payload && payload.length) {
+    return (
+      <div style={{
+        background: 'var(--bg-secondary)',
+        border: '1px solid var(--border-color)',
+        borderRadius: 'var(--radius-md)',
+        padding: '10px 14px',
+        fontSize: 13,
+      }}>
+        <p style={{ fontWeight: 600, marginBottom: 4 }}>{label}</p>
+        {payload.map((p, idx) => (
+          <p key={idx} style={{ color: p.color }}>
+            {p.name === 'total' ? 'Penjualan' : p.name}: {p.name === 'total' ? formatCurrency(p.value || 0) : p.value}
+          </p>
+        ))}
+      </div>
+    )
+  }
+  return null
+}
+
 export default function DashboardPage() {
   const [data, setData] = useState<DashboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [period, setPeriod] = useState<'7' | '30'>('7')
 
   useEffect(() => {
+    const fetchData = async () => {
+      try {
+        const res = await fetch(`/api/dashboard?period=${period}`)
+        const json = await res.json()
+        if (res.ok) {
+          setData(json)
+        }
+      } catch (e) {
+        console.error('Failed to fetch dashboard data:', e)
+      } finally {
+        setLoading(false)
+      }
+    }
     fetchData()
   }, [period])
-
-  const fetchData = async () => {
-    try {
-      const res = await fetch(`/api/dashboard?period=${period}`)
-      const json = await res.json()
-      setData(json)
-    } catch (e) {
-      console.error('Failed to fetch dashboard data:', e)
-    } finally {
-      setLoading(false)
-    }
-  }
 
   if (loading) {
     return (
@@ -79,28 +116,6 @@ export default function DashboardPage() {
   }
 
   if (!data) return <div>Gagal memuat data</div>
-
-  const CustomTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length) {
-      return (
-        <div style={{
-          background: 'var(--bg-secondary)',
-          border: '1px solid var(--border-color)',
-          borderRadius: 'var(--radius-md)',
-          padding: '10px 14px',
-          fontSize: 13,
-        }}>
-          <p style={{ fontWeight: 600, marginBottom: 4 }}>{label}</p>
-          {payload.map((p: any, idx: number) => (
-            <p key={idx} style={{ color: p.color }}>
-              {p.name === 'total' ? 'Penjualan' : p.name}: {p.name === 'total' ? formatCurrency(p.value) : p.value}
-            </p>
-          ))}
-        </div>
-      )
-    }
-    return null
-  }
 
   return (
     <div className="animate-fade-in">

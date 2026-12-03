@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export const dynamic = 'force-dynamic'
 
@@ -7,6 +8,9 @@ export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
 
@@ -65,6 +69,9 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { session, error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     const body = await request.json()
@@ -129,18 +136,22 @@ export async function POST(
 
     // Catat Riwayat Mutasi Stok
     try {
-      const adminUser = await prisma.user.findFirst({
-        where: { role: { in: ['ADMIN', 'OWNER'] } },
-        select: { id: true },
-      })
-      if (adminUser) {
+      const actorId =
+        session.user.id ||
+        (
+          await prisma.user.findFirst({
+            where: { role: { in: ['ADMIN', 'OWNER'] } },
+            select: { id: true },
+          })
+        )?.id
+      if (actorId) {
         await prisma.stockMovement.create({
           data: {
             productId: id,
             type: 'IN',
             quantity: rawList.length,
             note: `Restock ${rawList.length} Akun Digital Vault`,
-            userId: adminUser.id,
+            userId: actorId,
           },
         })
       }
@@ -167,6 +178,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { session, error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     const { searchParams } = new URL(request.url)
@@ -202,18 +216,22 @@ export async function DELETE(
 
     // Catat Riwayat Mutasi Stok
     try {
-      const adminUser = await prisma.user.findFirst({
-        where: { role: { in: ['ADMIN', 'OWNER'] } },
-        select: { id: true },
-      })
-      if (adminUser) {
+      const actorId =
+        session.user.id ||
+        (
+          await prisma.user.findFirst({
+            where: { role: { in: ['ADMIN', 'OWNER'] } },
+            select: { id: true },
+          })
+        )?.id
+      if (actorId) {
         await prisma.stockMovement.create({
           data: {
             productId: id,
             type: 'OUT',
             quantity: -1,
             note: 'Penghapusan akun digital dari brankas',
-            userId: adminUser.id,
+            userId: actorId,
           },
         })
       }

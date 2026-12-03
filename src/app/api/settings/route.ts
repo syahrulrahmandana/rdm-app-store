@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
+  const { session, error } = await requireSession()
+  if (error) return error
+
   try {
     let store = await prisma.store.findUnique({
       where: { id: 'store-1' },
@@ -22,7 +26,13 @@ export async function GET() {
       })
     }
 
-    return NextResponse.json(store)
+    const role = (session.user.role || '').toUpperCase()
+    const canViewApiKey = role === 'ADMIN' || role === 'OWNER'
+
+    return NextResponse.json({
+      ...store,
+      geminiApiKey: canViewApiKey ? store.geminiApiKey : null,
+    })
   } catch (error) {
     console.error('Settings GET error:', error)
     return NextResponse.json({ error: 'Failed to fetch settings' }, { status: 500 })
@@ -30,6 +40,9 @@ export async function GET() {
 }
 
 export async function PUT(request: NextRequest) {
+  const { error } = await requireSession(['ADMIN', 'OWNER'])
+  if (error) return error
+
   try {
     const body = await request.json()
 

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
-import { HiOutlineArrowPath, HiOutlineCircleStack, HiOutlineBuildingStorefront, HiOutlineSparkles } from 'react-icons/hi2'
+import { HiOutlineCircleStack, HiOutlineBuildingStorefront, HiOutlineSparkles } from 'react-icons/hi2'
 import toast from 'react-hot-toast'
 
 export default function SettingsPage() {
@@ -12,31 +12,34 @@ export default function SettingsPage() {
   const [geminiApiKey, setGeminiApiKey] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [exporting, setExporting] = useState(false)
 
   useEffect(() => {
-    fetchSettings()
-  }, [])
-
-  const fetchSettings = async () => {
-    try {
-      setLoading(true)
-      const res = await fetch('/api/settings')
-      const data = await res.json()
-      if (res.ok) {
-        setStoreName(data.name || '')
-        setPhone(data.phone || '')
-        setAddress(data.address || '')
-        setTax(data.taxRate || 0)
-        setGeminiApiKey(data.geminiApiKey || '')
-      } else {
-        toast.error(data.error || 'Gagal memuat pengaturan')
+    let active = true
+    ;(async () => {
+      try {
+        const res = await fetch('/api/settings')
+        const data = await res.json()
+        if (!active) return
+        if (res.ok) {
+          setStoreName(data.name || '')
+          setPhone(data.phone || '')
+          setAddress(data.address || '')
+          setTax(data.taxRate || 0)
+          setGeminiApiKey(data.geminiApiKey || '')
+        } else {
+          toast.error(data.error || 'Gagal memuat pengaturan')
+        }
+      } catch {
+        if (active) toast.error('Kesalahan koneksi saat memuat pengaturan')
+      } finally {
+        if (active) setLoading(false)
       }
-    } catch (e) {
-      toast.error('Kesalahan koneksi saat memuat pengaturan')
-    } finally {
-      setLoading(false)
+    })()
+    return () => {
+      active = false
     }
-  }
+  }, [])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -60,10 +63,36 @@ export default function SettingsPage() {
       } else {
         toast.error(data.error || 'Gagal menyimpan pengaturan')
       }
-    } catch (e) {
+    } catch {
       toast.error('Kesalahan koneksi saat menyimpan pengaturan')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleExportBackup = async () => {
+    try {
+      setExporting(true)
+      const res = await fetch('/api/settings/export')
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        toast.error(err.error || 'Gagal mengekspor cadangan database')
+        return
+      }
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `rdm-backup-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
+      link.click()
+      document.body.removeChild(link)
+      URL.revokeObjectURL(url)
+      toast.success('Cadangan data berhasil didownload!')
+    } catch {
+      toast.error('Terjadi kesalahan saat mengekspor data')
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -156,14 +185,19 @@ export default function SettingsPage() {
         {/* Database backup */}
         <div className="card" style={{ padding: 24 }}>
           <h3 style={{ fontSize: 16, fontWeight: 700, marginBottom: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
-            <HiOutlineCircleStack /> Backup & Restore Database
+            <HiOutlineCircleStack /> Backup Database
           </h3>
           <p style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 20 }}>
-            Ekspor data transaksi, produk, dan supplier Anda sebagai file SQLite dev.db lokal untuk cadangan data aman.
+            Ekspor data toko, produk, pelanggan, supplier, serta transaksi Anda ke file JSON sebagai cadangan data tanpa mengubah database.
           </p>
           <div style={{ display: 'flex', gap: 12 }}>
-            <button className="btn btn-ghost" onClick={() => toast.success('Cadangan data dev.db berhasil diexport ke Unduhan')}>
-              Ekspor SQLite Database
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={handleExportBackup}
+              disabled={exporting}
+            >
+              {exporting ? 'Mengekspor...' : 'Ekspor Cadangan Data (JSON)'}
             </button>
           </div>
         </div>

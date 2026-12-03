@@ -1,9 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const suppliers = await prisma.supplier.findMany({
       orderBy: { company: 'asc' },
@@ -16,6 +20,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const body = await request.json()
     

@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { generateBusinessAdvisor, getGeminiApiKey } from '@/lib/gemini-service'
+import { requireSession } from '@/lib/api-auth'
+import { computeTransactionMetrics, getItemHpp } from '@/lib/sales-analytics'
 import {
   getWIBStartOfDay,
   getWIBEndOfDay,
@@ -13,6 +15,9 @@ import {
 } from '@/lib/date-wib'
 
 export async function GET(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { searchParams } = new URL(request.url)
     const dateFrom = searchParams.get('dateFrom')
@@ -67,21 +72,29 @@ export async function GET(request: NextRequest) {
     const productSales: Record<string, { name: string; quantity: number; revenue: number; profit: number }> = {}
 
     transactions.forEach((tx) => {
-      tx.items.forEach((item) => {
-        const itemHpp =
-          typeof item.buyPrice === 'number' && item.buyPrice > 0
-            ? item.buyPrice
-            : item.product?.buyPrice || 0
-        const profit = (item.price - itemHpp) * item.quantity
-        totalCapital += itemHpp * item.quantity
-        totalProfit += profit
+      const metrics = computeTransactionMetrics(tx)
+      totalCapital += metrics.capital
+      totalProfit += metrics.profit
 
-        if (!productSales[item.productId]) {
-          productSales[item.productId] = { name: item.productName, quantity: 0, revenue: 0, profit: 0 }
+      tx.items.forEach((item) => {
+        const itemHpp = getItemHpp(item)
+        const itemRevenue =
+          typeof item.subtotal === 'number' && item.subtotal >= 0
+            ? item.subtotal
+            : (item.price - (item.discount || 0)) * item.quantity
+        const discountShare =
+          metrics.grossItemRevenue > 0
+            ? (itemRevenue / metrics.grossItemRevenue) * metrics.txDiscount
+            : 0
+        const itemProfit = itemRevenue - itemHpp * item.quantity - discountShare
+
+        const productKey = `${item.productId}::${item.productName}`
+        if (!productSales[productKey]) {
+          productSales[productKey] = { name: item.productName, quantity: 0, revenue: 0, profit: 0 }
         }
-        productSales[item.productId].quantity += item.quantity
-        productSales[item.productId].revenue += item.subtotal
-        productSales[item.productId].profit += profit
+        productSales[productKey].quantity += item.quantity
+        productSales[productKey].revenue += itemRevenue - discountShare
+        productSales[productKey].profit += itemProfit
       })
     })
 

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import { formatCurrency, formatNumber, getPaymentMethodLabel } from '@/lib/utils'
 import {
   HiOutlineArrowDownTray,
@@ -153,7 +153,7 @@ export default function ReportsPage() {
       .then((s) => {
         if (s && !s.error) setStoreInfo(s)
       })
-      .catch(() => {})
+      .catch(() => { })
   }, [])
 
   const handlePrintReceipt = (tx: TransactionItem) => {
@@ -165,11 +165,7 @@ export default function ReportsPage() {
     window.print()
   }
 
-  useEffect(() => {
-    fetchReport()
-  }, [dateFrom, dateTo, groupBy])
-
-  const fetchReport = async () => {
+  const fetchReport = useCallback(async () => {
     try {
       let query = `?groupBy=${groupBy}`
       if (dateFrom) query += `&dateFrom=${dateFrom}`
@@ -177,25 +173,51 @@ export default function ReportsPage() {
 
       const res = await fetch(`/api/reports${query}`)
       const report = await res.json()
-      setData(report)
-    } catch (e) {
+      if (res.ok) {
+        setData(report)
+      }
+    } catch {
       toast.error('Gagal mengambil laporan')
     } finally {
       setLoading(false)
     }
-  }
+  }, [dateFrom, dateTo, groupBy])
+
+  useEffect(() => {
+    let active = true
+      ; (async () => {
+        try {
+          let query = `?groupBy=${groupBy}`
+          if (dateFrom) query += `&dateFrom=${dateFrom}`
+          if (dateTo) query += `&dateTo=${dateTo}`
+          const res = await fetch(`/api/reports${query}`)
+          const report = await res.json()
+          if (!active) return
+          if (res.ok) {
+            setData(report)
+          }
+        } catch {
+          if (active) toast.error('Gagal mengambil laporan')
+        } finally {
+          if (active) setLoading(false)
+        }
+      })()
+    return () => {
+      active = false
+    }
+  }, [dateFrom, dateTo, groupBy])
 
   const exportCSV = () => {
     if (!data) return
-    
+
     // Gunakan BOM UTF-8 (\ufeff) dan sep=, agar Excel otomatis membaca koma sebagai pemisah kolom secara rapi
     let csvContent = '\ufeffsep=,\n'
-    
+
     // 1. RINGKASAN LAPORAN
     csvContent += '=== RINGKASAN LAPORAN PENJUALAN ===\n'
     csvContent += 'Total Penjualan,Total Transaksi,Total Item Terjual,Total Keuntungan (Estimasi Profit),Total Modal Keluar\n'
     csvContent += `${data.summary.totalSales},${data.summary.totalTransactions},${data.summary.totalItems},${data.summary.totalProfit},${data.summary.totalCapital}\n\n`
-    
+
     // 2. DAFTAR DETAIL TRANSAKSI
     csvContent += '=== DAFTAR DETAIL TRANSAKSI ===\n'
     csvContent += 'Nomor Struk,Tanggal & Waktu,Kasir,Produk / Aplikasi,Metode Pembayaran,Jumlah Barang,Total Belanja,Keuntungan (Profit)\n'
@@ -212,14 +234,14 @@ export default function ReportsPage() {
       csvContent += `${t.receiptNo},${formattedDate},${t.userName},"${productsStr.replace(/"/g, '""')}",${t.paymentMethod},${t.itemCount},${t.total},${t.profit || 0}\n`
     })
     csvContent += '\n'
-    
+
     // 3. DAFTAR PRODUK TERLARIS
     csvContent += '=== PRODUK TERLARIS ===\n'
     csvContent += 'Nama Produk,Jumlah Terjual,Total Pendapatan (Omset),Total Keuntungan (Profit)\n'
     data.topProducts.forEach((p) => {
       csvContent += `${p.name.replace(/,/g, ' ')},${p.quantity},${p.revenue},${p.profit}\n`
     })
-    
+
     // Buat Blob agar data besar aman terdownload tanpa limitasi URL browser
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' })
     const url = URL.createObjectURL(blob)
@@ -289,7 +311,7 @@ export default function ReportsPage() {
             <span className="badge badge-purple" style={{ fontSize: 11, padding: '4px 10px', fontWeight: 600 }}>
               {!dateFrom && !dateTo ? (
                 groupBy === 'day' ? 'Hari Ini' :
-                groupBy === 'week' ? 'Minggu Ini' : 'Bulan Ini'
+                  groupBy === 'week' ? 'Minggu Ini' : 'Bulan Ini'
               ) : 'Rentang Kustom'}
             </span>
           </div>

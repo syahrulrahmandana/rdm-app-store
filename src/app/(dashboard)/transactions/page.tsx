@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   HiOutlineClipboardDocumentList,
   HiOutlineCheckCircle,
@@ -86,13 +86,8 @@ export default function TransactionsPage() {
     window.print()
   }
 
-  useEffect(() => {
-    fetchTransactions()
-  }, [statusFilter, search, page])
-
-  const fetchTransactions = async () => {
+  const fetchTransactions = useCallback(async () => {
     try {
-      setLoading(true)
       const params = new URLSearchParams({
         page: page.toString(),
         limit: '20',
@@ -109,12 +104,42 @@ export default function TransactionsPage() {
       } else {
         toast.error(data.error || 'Gagal memuat transaksi')
       }
-    } catch (err) {
+    } catch {
       toast.error('Kesalahan koneksi saat memuat transaksi')
     } finally {
       setLoading(false)
     }
-  }
+  }, [statusFilter, search, page])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const params = new URLSearchParams({
+          page: page.toString(),
+          limit: '20',
+          status: statusFilter,
+          search,
+        })
+        const res = await fetch(`/api/transactions?${params.toString()}`)
+        const data = await res.json()
+        if (!active) return
+        if (res.ok) {
+          setTransactions(data.transactions || [])
+          setTotalPages(data.totalPages || 1)
+        } else {
+          toast.error(data.error || 'Gagal memuat transaksi')
+        }
+      } catch {
+        if (active) toast.error('Kesalahan koneksi saat memuat transaksi')
+      } finally {
+        if (active) setLoading(false)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [statusFilter, search, page])
 
   // Handle Selesaikan Pesanan Langsung dari Web
   const handleComplete = async (txId: string, receiptNo: string) => {

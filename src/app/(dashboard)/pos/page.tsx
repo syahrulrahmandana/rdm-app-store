@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback } from 'react'
 import { useCartStore } from '@/stores/cart-store'
 import { formatCurrency, formatNumber, paymentMethods } from '@/lib/utils'
 import {
@@ -40,32 +40,55 @@ interface Category {
   image?: string | null
 }
 
+interface Customer {
+  id: string
+  name: string
+  phone: string | null
+  points: number
+}
+
+interface StoreInfo {
+  name: string
+  address: string | null
+  phone: string | null
+  taxRate: number
+}
+
+interface ReceiptTransaction {
+  receiptNo: string
+  createdAt: string
+  subtotal: number
+  discount: number
+  tax: number
+  total: number
+  paymentMethod: string
+  paymentAmount: number
+  changeAmount: number
+  user?: { name?: string | null } | null
+  customer?: { name?: string | null } | null
+  items: { id: string; productName: string; quantity: number; price: number; subtotal: number }[]
+}
+
 export default function POSPage() {
   const { data: session } = useSession()
   const [products, setProducts] = useState<Product[]>([])
   const [categories, setCategories] = useState<Category[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [storeInfo, setStoreInfo] = useState<StoreInfo | null>(null)
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('')
   const [sortBy, setSortBy] = useState<'newest' | 'a-z' | 'z-a' | 'price_low' | 'price_high'>('newest')
 
   // Cart actions & state from Zustand
   const cart = useCartStore()
+  const taxRate = storeInfo?.taxRate || 0
 
   // Checkout modal states
   const [isCheckoutOpen, setIsCheckoutOpen] = useState(false)
-  const [receiptNo, setReceiptNo] = useState('')
   const [isReceiptOpen, setIsReceiptOpen] = useState(false)
-  const [lastTransaction, setLastTransaction] = useState<any>(null)
+  const [lastTransaction, setLastTransaction] = useState<ReceiptTransaction | null>(null)
 
-  useEffect(() => {
-    fetchCategories()
-  }, [])
-
-  useEffect(() => {
-    fetchProducts()
-  }, [search, selectedCategory, sortBy])
-
-  const fetchProducts = async () => {
+  const fetchProducts = useCallback(async () => {
     try {
       let sortField = 'createdAt'
       let sortDirection = 'desc'
@@ -91,10 +114,72 @@ export default function POSPage() {
       if (data.products) {
         setProducts(data.products)
       }
-    } catch (e) {
+    } catch {
       toast.error('Gagal mengambil data produk')
     }
-  }
+  }, [search, selectedCategory, sortBy])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        const [catRes, custRes, setRes] = await Promise.all([
+          fetch('/api/categories'),
+          fetch('/api/customers'),
+          fetch('/api/settings'),
+        ])
+        const [catData, custData, setData] = await Promise.all([
+          catRes.json(),
+          custRes.json(),
+          setRes.json(),
+        ])
+        if (!active) return
+        if (Array.isArray(catData)) setCategories(catData)
+        if (Array.isArray(custData)) setCustomers(custData)
+        if (setRes.ok && setData && !setData.error) setStoreInfo(setData)
+      } catch (e) {
+        console.error(e)
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    ;(async () => {
+      try {
+        let sortField = 'createdAt'
+        let sortDirection = 'desc'
+        if (sortBy === 'a-z') {
+          sortField = 'name'
+          sortDirection = 'asc'
+        } else if (sortBy === 'z-a') {
+          sortField = 'name'
+          sortDirection = 'desc'
+        } else if (sortBy === 'price_low') {
+          sortField = 'sellPrice'
+          sortDirection = 'asc'
+        } else if (sortBy === 'price_high') {
+          sortField = 'sellPrice'
+          sortDirection = 'desc'
+        }
+        const res = await fetch(
+          `/api/products?search=${encodeURIComponent(search)}&categoryId=${selectedCategory}&sortBy=${sortField}&sortDir=${sortDirection}&limit=250`
+        )
+        const data = await res.json()
+        if (active && data.products) {
+          setProducts(data.products)
+        }
+      } catch {
+        if (active) toast.error('Gagal mengambil data produk')
+      }
+    })()
+    return () => {
+      active = false
+    }
+  }, [search, selectedCategory, sortBy])
 
   const sortedProducts = useMemo(() => {
     return [...products].sort((a, b) => {
@@ -106,16 +191,6 @@ export default function POSPage() {
     })
   }, [products, sortBy])
 
-  const fetchCategories = async () => {
-    try {
-      const res = await fetch('/api/categories')
-      const data = await res.json()
-      setCategories(data)
-    } catch (e) {
-      console.error(e)
-    }
-  }
-
   const handleCheckoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
@@ -126,8 +201,8 @@ export default function POSPage() {
 
     const subtotal = cart.getSubtotal()
     const discount = cart.getDiscountTotal()
-    const tax = cart.getTaxAmount(0)
-    const total = cart.getTotal(0)
+    const tax = cart.getTaxAmount(taxRate)
+    const total = cart.getTotal(taxRate)
 
     if (cart.paymentMethod === 'CASH' && cart.paymentAmount < total) {
       toast.error('Jumlah pembayaran kurang')
@@ -135,7 +210,8 @@ export default function POSPage() {
     }
 
     const payload = {
-      userId: (session?.user as any)?.id || undefined,
+      userId: (session?.user as { id?: string } | undefined)?.id || undefined,
+      customerId: cart.customerId || undefined,
       subtotal,
       discount,
       discountType: cart.globalDiscountType,
@@ -172,7 +248,7 @@ export default function POSPage() {
       } else {
         toast.error(data.error || 'Gagal menyimpan transaksi')
       }
-    } catch (err) {
+    } catch {
       toast.error('Terjadi kesalahan koneksi')
     }
   }
@@ -364,6 +440,25 @@ export default function POSPage() {
         </div>
 
         <div className="pos-cart-summary">
+          <div style={{ marginBottom: 12 }}>
+            <select
+              className="select"
+              style={{ width: '100%', padding: '6px 10px', fontSize: 12 }}
+              value={cart.customerId || ''}
+              onChange={(e) => {
+                const selected = customers.find((c) => c.id === e.target.value)
+                cart.setCustomer(selected?.id || null, selected?.name || null)
+              }}
+            >
+              <option value="">Pelanggan Umum (Tanpa Member)</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} {c.phone ? `(${c.phone})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 14 }}>
             <span style={{ color: 'var(--text-muted)' }}>Subtotal:</span>
             <span className="font-mono">{formatCurrency(cart.getSubtotal())}</span>
@@ -384,7 +479,7 @@ export default function POSPage() {
                 className="select"
                 style={{ width: 60, padding: '4px 8px', fontSize: 12, backgroundImage: 'none' }}
                 value={cart.globalDiscountType}
-                onChange={(e) => cart.setGlobalDiscount(cart.globalDiscount, e.target.value as any)}
+                onChange={(e) => cart.setGlobalDiscount(cart.globalDiscount, e.target.value as 'nominal' | 'percent')}
               >
                 <option value="nominal">Rp</option>
                 <option value="percent">%</option>
@@ -392,10 +487,17 @@ export default function POSPage() {
             </div>
           </div>
 
+          {taxRate > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8, fontSize: 14 }}>
+              <span style={{ color: 'var(--text-muted)' }}>Pajak ({taxRate}%):</span>
+              <span className="font-mono">{formatCurrency(cart.getTaxAmount(taxRate))}</span>
+            </div>
+          )}
+
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 16, borderTop: '1px solid var(--border-color)', paddingTop: 12 }}>
             <span style={{ fontSize: 15, fontWeight: 700 }}>Total Akhir:</span>
             <span className="font-mono" style={{ fontSize: 18, fontWeight: 800, color: 'var(--accent-green)' }}>
-              {formatCurrency(cart.getTotal(0))}
+              {formatCurrency(cart.getTotal(taxRate))}
             </span>
           </div>
 
@@ -404,7 +506,7 @@ export default function POSPage() {
             style={{ width: '100%' }}
             disabled={cart.items.length === 0}
             onClick={() => {
-              cart.setPaymentAmount(cart.getTotal(0))
+              cart.setPaymentAmount(cart.getTotal(taxRate))
               setIsCheckoutOpen(true)
             }}
           >
@@ -426,7 +528,7 @@ export default function POSPage() {
                 <div style={{ textAlign: 'center', marginBottom: 20 }}>
                   <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Tagihan Total</div>
                   <div className="font-mono" style={{ fontSize: 28, fontWeight: 800, color: 'var(--accent-green)', marginTop: 4 }}>
-                    {formatCurrency(cart.getTotal(0))}
+                    {formatCurrency(cart.getTotal(taxRate))}
                   </div>
                 </div>
 
@@ -443,7 +545,7 @@ export default function POSPage() {
                         onClick={() => {
                           cart.setPaymentMethod(pm.value)
                           if (pm.value !== 'CASH') {
-                            cart.setPaymentAmount(cart.getTotal(0))
+                            cart.setPaymentAmount(cart.getTotal(taxRate))
                           }
                         }}
                       >
@@ -492,9 +594,9 @@ export default function POSPage() {
                   <span className="font-mono" style={{
                     fontSize: 15,
                     fontWeight: 700,
-                    color: cart.paymentAmount - cart.getTotal(0) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'
+                    color: cart.paymentAmount - cart.getTotal(taxRate) >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'
                   }}>
-                    {formatCurrency(cart.paymentAmount - cart.getTotal(0))}
+                    {formatCurrency(cart.paymentAmount - cart.getTotal(taxRate))}
                   </span>
                 </div>
 
@@ -529,21 +631,22 @@ export default function POSPage() {
           <div className="modal-content animate-slide-up" style={{ maxWidth: 360, background: 'white', color: 'black' }}>
             <div className="receipt">
               <div className="receipt-header">
-                <h3 style={{ fontSize: 16, margin: 0, textTransform: 'uppercase' }}>RDM APP STORE</h3>
-                <p style={{ margin: '4px 0 0', fontSize: 11 }}>Jl. Merdeka No. 123, Jakarta</p>
-                <p style={{ margin: '2px 0 0', fontSize: 10 }}>HP: 08123456789</p>
+                <h3 style={{ fontSize: 16, margin: 0, textTransform: 'uppercase' }}>{storeInfo?.name || 'RDM APP STORE'}</h3>
+                {storeInfo?.address && <p style={{ margin: '4px 0 0', fontSize: 11 }}>{storeInfo.address}</p>}
+                {storeInfo?.phone && <p style={{ margin: '2px 0 0', fontSize: 10 }}>WA/HP: {storeInfo.phone}</p>}
               </div>
 
               <div style={{ fontSize: 11 }}>
                 <p>No: {lastTransaction.receiptNo}</p>
-                <p>Tgl: {new Date(lastTransaction.createdAt).toLocaleString('id-ID')}</p>
+                <p>Tgl: {new Date(lastTransaction.createdAt).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })}</p>
                 <p>Kasir: {lastTransaction.user?.name || 'Kasir'}</p>
+                {lastTransaction.customer?.name && <p>Pelanggan: {lastTransaction.customer.name}</p>}
               </div>
 
               <div className="receipt-divider" />
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                {lastTransaction.items.map((item: any) => (
+                {lastTransaction.items.map((item) => (
                   <div key={item.id}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
                       <span>{item.productName}</span>
@@ -567,6 +670,12 @@ export default function POSPage() {
                   <div style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>Diskon:</span>
                     <span>-{formatCurrency(lastTransaction.discount)}</span>
+                  </div>
+                )}
+                {lastTransaction.tax > 0 && (
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>Pajak:</span>
+                    <span>{formatCurrency(lastTransaction.tax)}</span>
                   </div>
                 )}
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 700 }}>

@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     const product = await prisma.product.findUnique({
@@ -26,11 +30,23 @@ export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     const body = await request.json()
 
     const updatedBuyPrice = parseFloat(body.buyPrice) || 0
+    const parsedStock =
+      body.stock !== undefined && body.stock !== null && body.stock !== ''
+        ? parseInt(body.stock, 10)
+        : NaN
+    const parsedMinStock =
+      body.minStock !== undefined && body.minStock !== null && body.minStock !== ''
+        ? parseInt(body.minStock, 10)
+        : NaN
+    const manageStock = body.manageStock ?? true
 
     const product = await prisma.product.update({
       where: { id },
@@ -41,13 +57,13 @@ export async function PUT(
         categoryId: body.categoryId || null,
         buyPrice: updatedBuyPrice,
         sellPrice: parseFloat(body.sellPrice) || 0,
-        stock: parseInt(body.stock) ?? undefined,
-        minStock: parseInt(body.minStock) || 5,
+        stock: !manageStock ? 0 : Number.isNaN(parsedStock) ? undefined : parsedStock,
+        minStock: !manageStock ? 0 : Number.isNaN(parsedMinStock) ? undefined : parsedMinStock,
         unit: body.unit || 'pcs',
         image: body.image || null,
         snk: body.snk !== undefined ? (body.snk ? String(body.snk).trim() : null) : undefined,
         isActive: body.isActive ?? true,
-        manageStock: body.manageStock ?? true,
+        manageStock,
       },
       include: { category: true },
     })
@@ -80,6 +96,9 @@ export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { id } = await params
     await prisma.product.update({

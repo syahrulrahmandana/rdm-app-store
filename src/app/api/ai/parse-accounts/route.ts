@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { parseAccountsWithGemini, getGeminiApiKey } from '@/lib/gemini-service'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 
 export async function POST(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const body = await request.json()
     const { rawText, productId, productName } = body

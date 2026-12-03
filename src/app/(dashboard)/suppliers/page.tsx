@@ -16,11 +16,11 @@ interface Supplier {
 export default function SuppliersPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [loading, setLoading] = useState(true)
-  
+
   // Modal states
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null)
-  
+
   // Form states
   const [name, setName] = useState('')
   const [company, setCompany] = useState('')
@@ -29,13 +29,8 @@ export default function SuppliersPage() {
   const [address, setAddress] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  useEffect(() => {
-    fetchSuppliers()
-  }, [])
-
   const fetchSuppliers = async () => {
     try {
-      setLoading(true)
       const res = await fetch('/api/suppliers')
       const data = await res.json()
       if (res.ok) {
@@ -43,12 +38,35 @@ export default function SuppliersPage() {
       } else {
         toast.error(data.error || 'Gagal memuat supplier')
       }
-    } catch (e) {
+    } catch {
       toast.error('Kesalahan koneksi saat memuat supplier')
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    let active = true
+      ; (async () => {
+        try {
+          const res = await fetch('/api/suppliers')
+          const data = await res.json()
+          if (!active) return
+          if (res.ok) {
+            setSuppliers(data)
+          } else {
+            toast.error(data.error || 'Gagal memuat supplier')
+          }
+        } catch {
+          if (active) toast.error('Kesalahan koneksi saat memuat supplier')
+        } finally {
+          if (active) setLoading(false)
+        }
+      })()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleOpenAddModal = () => {
     setEditingSupplier(null)

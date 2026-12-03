@@ -2,6 +2,13 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { generateReceiptNo } from '@/lib/utils'
 import {
+  normalizePhone,
+  buildPhoneLookup,
+  findCustomerByPhone,
+  calculateOrderPoints,
+  isRealCustomerName,
+} from '@/lib/customer-points'
+import {
   predictProductWithGemini,
   analyzePaymentProofWithGemini,
   analyzePaymentProofWithAI,
@@ -683,14 +690,22 @@ async function findTargetTransaction(params: {
       })
     }
     if (candidates.length === 0 && cleanPhone) {
-      candidates = await prisma.transaction.findMany({
-        where: {
-          customer: { phone: { contains: cleanPhone } },
-          status: st,
-        },
-        orderBy: { createdAt: 'desc' },
-        include: { items: true, customer: true },
-      })
+      const { exactCandidates, coreDigits } = buildPhoneLookup(cleanPhone)
+      if (exactCandidates.length > 0) {
+        candidates = await prisma.transaction.findMany({
+          where: {
+            customer: {
+              OR: [
+                { phone: { in: exactCandidates } },
+                ...(coreDigits.length >= 8 ? [{ phone: { endsWith: coreDigits } }] : []),
+              ],
+            },
+            status: st,
+          },
+          orderBy: { createdAt: 'desc' },
+          include: { items: true, customer: true },
+        })
+      }
     }
 
     if (candidates.length === 1) {
@@ -721,7 +736,7 @@ export async function POST(request: NextRequest) {
       request.headers.get('x-api-key') || body.apiKey || body.secretKey
     const expectedKey = process.env.BOT_API_KEY || ''
 
-    if (apiKey !== expectedKey) {
+    if (!expectedKey || apiKey !== expectedKey) {
       return NextResponse.json(
         { error: 'Unauthorized: Invalid API Key' },
         { status: 401 }
@@ -756,13 +771,13 @@ export async function POST(request: NextRequest) {
     const isResellerOrder =
       Boolean(isReseller) || Boolean(groupName && /reseller|grosir/i.test(groupName))
 
-    // Normalisasi No Telepon (abaikan nomor jika reply diarahkan ke pesan struk bot)
-    const cleanPhone = isBotReceipt ? '' : (customerPhone || '').replace(/\D/g, '')
+    // Normalisasi No Telepon (08xxx -> 628xxx; abaikan nomor jika reply diarahkan ke pesan struk bot)
+    const cleanPhone = isBotReceipt ? '' : normalizePhone(customerPhone)
 
     // Ambil data penting secara paralel menggunakan Promise.all untuk kecepatan maksimal
     const [adminUser, existingCustomer, storeSetting, allProducts] = await Promise.all([
       prisma.user.findFirst({ where: { role: { in: ['ADMIN', 'OWNER'] }, isActive: true } }).then((u) => u || prisma.user.findFirst()),
-      cleanPhone ? prisma.customer.findFirst({ where: { phone: { contains: cleanPhone } } }) : Promise.resolve(null),
+      cleanPhone ? findCustomerByPhone(prisma, cleanPhone) : Promise.resolve(null),
       prisma.store.findFirst({ select: { geminiApiKey: true, receiptPrefix: true } }),
       action === 'proses' || action === 'done' || action === 'selesai'
         ? prisma.product.findMany({ where: { isActive: true } })
@@ -778,19 +793,29 @@ export async function POST(request: NextRequest) {
 
     // Ambil / Buat Pelanggan (Customer) — jangan membuat pelanggan dari pesan bot / aksi batal tanpa pelanggan
     let customer: any = existingCustomer
+    const rawIncomingName = typeof customerName === 'string' ? customerName.trim() : ''
+    const hasRealIncomingName = isRealCustomerName(rawIncomingName)
+    const formattedIncomingName = hasRealIncomingName
+      ? (isResellerOrder && !/\[reseller\]/i.test(rawIncomingName)
+          ? `${rawIncomingName} [Reseller]`
+          : rawIncomingName)
+      : ''
+
+    if (cleanPhone && customer && !isRealCustomerName(customer.name) && formattedIncomingName) {
+      customer = await prisma.customer.update({
+        where: { id: customer.id },
+        data: { name: formattedIncomingName },
+      })
+    }
+
     const shouldCreateCustomer =
       action === 'proses' || (action === 'done' && !isBotReceipt && !explicitReceiptNo)
     if (cleanPhone && !customer && shouldCreateCustomer) {
-      const isNameOnlyDigits = customerName && /^\d+$/.test(customerName.trim())
-      let displayName = ''
-
-      if (customerName && !isNameOnlyDigits) {
-        displayName = isResellerOrder ? `${customerName} [Reseller]` : customerName
-      } else {
-        displayName = isResellerOrder
+      const displayName =
+        formattedIncomingName ||
+        (isResellerOrder
           ? (cleanPhone.length >= 15 ? 'Reseller WhatsApp' : `Reseller ${cleanPhone.slice(-4)}`)
-          : (cleanPhone.length >= 15 ? 'Pelanggan WhatsApp' : `Pelanggan ${cleanPhone.slice(-4)}`)
-      }
+          : (cleanPhone.length >= 15 ? 'Pelanggan WhatsApp' : `Pelanggan ${cleanPhone.slice(-4)}`))
 
       customer = await prisma.customer.create({
         data: {
@@ -1254,6 +1279,23 @@ export async function POST(request: NextRequest) {
         } catch (e) { }
       }
 
+      // Kembalikan poin jika transaksi sebelumnya sudah COMPLETED
+      if (targetTx.status === 'COMPLETED' && targetTx.customerId) {
+        const pointsToDeduct = calculateOrderPoints(targetTx.items)
+        if (pointsToDeduct > 0) {
+          const cust = await prisma.customer.findUnique({
+            where: { id: targetTx.customerId },
+            select: { points: true },
+          })
+          if (cust) {
+            await prisma.customer.update({
+              where: { id: targetTx.customerId },
+              data: { points: Math.max(0, cust.points - pointsToDeduct) },
+            })
+          }
+        }
+      }
+
       const updated = await prisma.transaction.update({
         where: { id: targetTx.id },
         data: { status: 'VOIDED' },
@@ -1278,7 +1320,7 @@ export async function POST(request: NextRequest) {
     // =========================================================================
     if (action === 'done' || action === 'selesai') {
       const extractedPrice = extractPrice(note)
-      let requestedPrice =
+      const requestedPrice =
         body.price && typeof body.price === 'number' && body.price > 0
           ? body.price
           : extractedPrice !== null && extractedPrice > 0
@@ -1354,6 +1396,17 @@ export async function POST(request: NextRequest) {
           data: { status: 'COMPLETED' },
           include: { items: true, customer: true },
         })
+
+        // Tambah poin loyalitas pelanggan (Opsi B: 1 poin per item/qty produk)
+        if (updated.customerId) {
+          const pointsEarned = calculateOrderPoints(updated.items)
+          if (pointsEarned > 0) {
+            await prisma.customer.update({
+              where: { id: updated.customerId },
+              data: { points: { increment: pointsEarned } },
+            })
+          }
+        }
 
         const assignedAccounts = await prisma.digitalAccount.findMany({
           where: { transactionId: targetTx.id },
@@ -1477,6 +1530,17 @@ export async function POST(request: NextRequest) {
         },
         include: { items: true, customer: true },
       })
+
+      // Tambah poin loyalitas pelanggan (Opsi B: 1 poin per item/qty produk)
+      if (directCompleted.customerId) {
+        const pointsEarned = calculateOrderPoints(directCompleted.items)
+        if (pointsEarned > 0) {
+          await prisma.customer.update({
+            where: { id: directCompleted.customerId },
+            data: { points: { increment: pointsEarned } },
+          })
+        }
+      }
 
       return NextResponse.json({
         success: true,

@@ -15,13 +15,14 @@ interface Customer {
 
 export default function CustomersPage() {
   const [search, setSearch] = useState('')
+  const [sortBy, setSortBy] = useState<'points' | 'name'>('points')
   const [customers, setCustomers] = useState<Customer[]>([])
   const [loading, setLoading] = useState(true)
-  
+
   // Modal states
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null)
-  
+
   // Form states
   const [name, setName] = useState('')
   const [phone, setPhone] = useState('')
@@ -30,13 +31,8 @@ export default function CustomersPage() {
   const [address, setAddress] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  useEffect(() => {
-    fetchCustomers()
-  }, [])
-
   const fetchCustomers = async () => {
     try {
-      setLoading(true)
       const res = await fetch('/api/customers')
       const data = await res.json()
       if (res.ok) {
@@ -44,12 +40,35 @@ export default function CustomersPage() {
       } else {
         toast.error(data.error || 'Gagal memuat pelanggan')
       }
-    } catch (e) {
+    } catch {
       toast.error('Kesalahan koneksi saat memuat pelanggan')
     } finally {
       setLoading(false)
     }
   }
+
+  useEffect(() => {
+    let active = true
+      ; (async () => {
+        try {
+          const res = await fetch('/api/customers')
+          const data = await res.json()
+          if (!active) return
+          if (res.ok) {
+            setCustomers(data)
+          } else {
+            toast.error(data.error || 'Gagal memuat pelanggan')
+          }
+        } catch {
+          if (active) toast.error('Kesalahan koneksi saat memuat pelanggan')
+        } finally {
+          if (active) setLoading(false)
+        }
+      })()
+    return () => {
+      active = false
+    }
+  }, [])
 
   const handleOpenAddModal = () => {
     setEditingCustomer(null)
@@ -125,10 +144,29 @@ export default function CustomersPage() {
     }
   }
 
-  const filtered = customers.filter(c =>
-    c.name.toLowerCase().includes(search.toLowerCase()) ||
-    (c.phone && c.phone.includes(search))
-  )
+  const normalizedSearch = search.trim().toLowerCase()
+  const searchDigits = search.replace(/\D/g, '')
+  const normalizedSearchPhone =
+    searchDigits.startsWith('0') && searchDigits.length >= 9
+      ? `62${searchDigits.slice(1)}`
+      : searchDigits
+
+  const filtered = customers
+    .filter((c) => {
+      if (!normalizedSearch) return true
+      const nameMatch = c.name.toLowerCase().includes(normalizedSearch)
+      const phoneRaw = (c.phone || '').toLowerCase()
+      const phoneMatch =
+        phoneRaw.includes(normalizedSearch) ||
+        (normalizedSearchPhone.length > 0 && phoneRaw.includes(normalizedSearchPhone))
+      return nameMatch || phoneMatch
+    })
+    .sort((a, b) => {
+      if (sortBy === 'points') {
+        return (b.points || 0) - (a.points || 0) || a.name.localeCompare(b.name)
+      }
+      return a.name.localeCompare(b.name)
+    })
 
   if (loading) {
     return (
@@ -150,17 +188,27 @@ export default function CustomersPage() {
         </button>
       </div>
 
-      <div className="card" style={{ padding: 16, marginBottom: 20 }}>
-        <div className="search-box">
+      <div className="card" style={{ padding: 16, marginBottom: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+        <div className="search-box" style={{ flex: 1, minWidth: 220 }}>
           <HiOutlineMagnifyingGlass className="search-box-icon" />
           <input
             type="text"
             className="input"
-            placeholder="Cari pelanggan..."
+            placeholder="Cari nama atau nomor WA/HP..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+        <select
+          className="select"
+          style={{ minWidth: 180, maxWidth: 220 }}
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as 'points' | 'name')}
+          aria-label="Urutkan pelanggan"
+        >
+          <option value="points">🏆 Poin Tertinggi</option>
+          <option value="name">🔤 Nama (A-Z)</option>
+        </select>
       </div>
 
       <div className="table-container">
@@ -175,16 +223,25 @@ export default function CustomersPage() {
             </tr>
           </thead>
           <tbody>
-            {filtered.map((c) => (
+            {filtered.map((c, idx) => (
               <tr key={c.id}>
-                <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>{c.name}</td>
+                <td style={{ fontWeight: 600, color: 'var(--text-primary)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {sortBy === 'points' && !normalizedSearch && c.points > 0 && idx < 3 && (
+                      <span title={`Peringkat #${idx + 1}`}>
+                        {idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}
+                      </span>
+                    )}
+                    <span>{c.name}</span>
+                  </div>
+                </td>
                 <td>
                   <div>{c.phone || '-'}</div>
                   <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{c.email || '-'}</span>
                 </td>
                 <td>{c.address || '-'}</td>
                 <td>
-                  <span className="badge badge-purple">{c.points} Poin</span>
+                  <span className={`badge ${c.points > 0 ? 'badge-purple' : ''}`}>{c.points} Poin</span>
                 </td>
                 <td style={{ textAlign: 'right' }}>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>

@@ -1,10 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
+import { requireSession } from '@/lib/api-auth'
 import bcrypt from 'bcryptjs'
 
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
+  const { error } = await requireSession(['ADMIN', 'OWNER'])
+  if (error) return error
+
   try {
     const users = await prisma.user.findMany({
       where: { isActive: true },
@@ -26,6 +30,9 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
+  const { error } = await requireSession(['ADMIN', 'OWNER'])
+  if (error) return error
+
   try {
     const body = await request.json()
     

@@ -1,8 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/db'
 import { getWIBStartOfDay } from '@/lib/date-wib'
+import { requireSession } from '@/lib/api-auth'
 
 export async function GET(request: NextRequest) {
+  const { error } = await requireSession()
+  if (error) return error
+
   try {
     const { searchParams } = new URL(request.url)
     const period = parseInt(searchParams.get('period') || '7')
@@ -38,6 +42,7 @@ export async function GET(request: NextRequest) {
           stock: true,
           minStock: true,
           sku: true,
+          manageStock: true,
         },
       }),
 
@@ -53,9 +58,12 @@ export async function GET(request: NextRequest) {
         orderBy: { createdAt: 'asc' },
       }),
 
-      // 5. Top produk
+      // 5. Top produk (hanya transaksi COMPLETED)
       prisma.transactionItem.groupBy({
         by: ['productId', 'productName'],
+        where: {
+          transaction: { status: 'COMPLETED' },
+        },
         _sum: { quantity: true, subtotal: true },
         orderBy: { _sum: { quantity: 'desc' } },
         take: 10,
@@ -82,7 +90,7 @@ export async function GET(request: NextRequest) {
     const totalProducts = allProducts.length
 
     const lowStockList = allProducts
-      .filter((p) => p.stock <= p.minStock)
+      .filter((p) => p.manageStock && p.stock <= p.minStock)
       .sort((a, b) => a.stock - b.stock)
 
     const salesByDay: Record<string, { total: number; count: number }> = {}

@@ -11,7 +11,7 @@ import {
   HiOutlineArrowRight,
   HiOutlineSparkles,
 } from 'react-icons/hi2'
-import { FaGoogle, FaGithub, FaWhatsapp } from 'react-icons/fa'
+import { FaWhatsapp } from 'react-icons/fa'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -26,7 +26,9 @@ export default function LoginPage() {
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search)
       if (params.get('expired') === '1') {
-        setError('Sesi Anda telah berakhir setelah 30 menit demi keamanan. Silakan login kembali.')
+        queueMicrotask(() => {
+          setError('Sesi Anda telah berakhir setelah 30 menit demi keamanan. Silakan login kembali.')
+        })
       }
     }
   }, [])
@@ -217,37 +219,21 @@ export default function LoginPage() {
               </button>
             </form>
 
-            {/* Divider "Or log in with" matching reference image */}
+            {/* Divider */}
             <div className="divider-section">
               <div className="divider-line" />
-              <span className="divider-text">Or log in with</span>
+              <span className="divider-text">Butuh Bantuan Login?</span>
               <div className="divider-line" />
             </div>
 
-            {/* Social / Integration Badges */}
+            {/* Support Contact */}
             <div className="social-pill-group">
-              <button
-                type="button"
-                className="social-pill-btn"
-                onClick={() => setEmail('owner@rdm.com')}
-                title="Isi email Owner"
-              >
-                <FaGoogle size={17} color="#EA4335" />
-              </button>
-              <button
-                type="button"
-                className="social-pill-btn"
-                onClick={() => setPassword('RDM12345')}
-                title="Isi password Owner"
-              >
-                <FaGithub size={18} color="#0D47A1" />
-              </button>
               <a
-                href="https://wa.me/6287844538339"
+                href="https://wa.me/6287844538339?text=Halo%20Admin%2C%20saya%20butuh%20bantuan%20login%20Kasir%20RDM"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="social-pill-btn"
-                title="Bantuan WhatsApp"
+                title="Bantuan Admin WhatsApp"
               >
                 <FaWhatsapp size={19} color="#25D366" />
               </a>
