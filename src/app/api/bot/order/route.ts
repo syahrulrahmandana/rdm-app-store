@@ -654,6 +654,17 @@ async function findTargetTransaction(params: {
         return { tx: byMsgId, matchedBy: 'waMsgId' as const }
       }
     }
+
+    // Idempotensi: jika pesan WA yang sama sudah COMPLETED/VOIDED (mis. double-trigger 4 detik kemudian),
+    // kembalikan transaksi tersebut agar tidak membuat transaksi ganda atau error palsu!
+    const byMsgIdExisting = await prisma.transaction.findFirst({
+      where: { waMsgId: quotedMsgId },
+      orderBy: { createdAt: 'desc' },
+      include: { items: true, customer: true },
+    })
+    if (byMsgIdExisting) {
+      return { tx: byMsgIdExisting, matchedBy: 'waMsgId_existing' as const }
+    }
   }
 
   // Jangan gunakan fallback nomor telepon bot saat admin membalas pesan bot TRANSAKSI PENDING
@@ -819,40 +830,91 @@ export async function POST(request: NextRequest) {
         process.env.ONLYM_API_KEY ||
         ''
 
-      // 0. Analisis Gambar Bukti Transfer (Multi-Engine AI Vision: GPT-4o-Mini + Gemini Fallback)
+      // 0. Analisis Gambar Bukti Transfer (Gemini Flash Vision langsung, cepat < 5s)
+      // Jika nama produk & harga sudah ditemukan oleh list.json bot, jalankan paralel agar super cepat!
       let paymentAnalysis: PaymentAnalysis | null = null
-      if (body.imageBase64) {
-        try {
-          paymentAnalysis = await analyzePaymentProofWithAI(
-            body.imageBase64,
+      let resolved: Awaited<ReturnType<typeof resolveOrderProduct>> | null = null
+
+      if (body.imageBase64 && requestedProductName && requestedPrice !== null && requestedPrice > 0) {
+        const [visRes, prodRes] = await Promise.all([
+          analyzePaymentProofWithAI(body.imageBase64, geminiApiKey, onlymApiKey).catch((visErr: any) => {
+            console.warn('[AI Vision Warning]:', visErr.message)
+            return null
+          }),
+          resolveOrderProduct({
+            note,
+            requestedPrice,
+            requestedProductName,
+            allProducts,
             geminiApiKey,
-            onlymApiKey
+            isResellerOrder,
+            paymentAnalysis: null,
+            allowAutoCreateProduct: true,
+            adminManualPrice: body.adminManualPrice,
+          }),
+        ])
+        paymentAnalysis = visRes
+        resolved = prodRes
+        if (paymentAnalysis?.isValidProof) {
+          console.log(
+            `[AI Vision Struk]: ${paymentAnalysis.summary} (Nominal: Rp ${paymentAnalysis.amount}, Status: ${paymentAnalysis.status})`
           )
-          if (paymentAnalysis?.isValidProof) {
-            console.log(
-              `[AI Vision Struk]: ${paymentAnalysis.summary} (Nominal: Rp ${paymentAnalysis.amount}, Status: ${paymentAnalysis.status})`
-            )
-            // Jika ada nominal dari struk dan bukan admin yang mengetik harga manual secara eksplisit, gunakan nominal struk!
-            if (paymentAnalysis.amount && paymentAnalysis.amount > 0 && !body.adminManualPrice) {
-              requestedPrice = paymentAnalysis.amount
+          // Terapkan kalkulasi struk ke hasil paralel jika nominal struk valid dan bukan harga manual admin
+          if (paymentAnalysis.amount && paymentAnalysis.amount > 0 && !body.adminManualPrice) {
+            const receiptTotal = paymentAnalysis.amount
+            const textQty = extractQuantity(note)
+            if (textQty && textQty >= 2) {
+              resolved.targetQuantity = textQty
+              resolved.finalUnitPrice = Math.round(receiptTotal / textQty)
+              resolved.finalTotalPrice = receiptTotal
+            } else if (requestedPrice > 0) {
+              const quotient = Math.floor(receiptTotal / requestedPrice)
+              const remainder = receiptTotal % requestedPrice
+              if (remainder === 0 && quotient >= 2) {
+                resolved.targetQuantity = quotient
+                resolved.finalUnitPrice = requestedPrice
+                resolved.finalTotalPrice = receiptTotal
+              } else {
+                resolved.targetQuantity = 1
+                resolved.finalUnitPrice = receiptTotal
+                resolved.finalTotalPrice = receiptTotal
+              }
             }
           }
-        } catch (visErr: any) {
-          console.warn('[AI Vision Warning]:', visErr.message)
         }
-      }
+      } else {
+        if (body.imageBase64) {
+          try {
+            paymentAnalysis = await analyzePaymentProofWithAI(
+              body.imageBase64,
+              geminiApiKey,
+              onlymApiKey
+            )
+            if (paymentAnalysis?.isValidProof) {
+              console.log(
+                `[AI Vision Struk]: ${paymentAnalysis.summary} (Nominal: Rp ${paymentAnalysis.amount}, Status: ${paymentAnalysis.status})`
+              )
+              if (paymentAnalysis.amount && paymentAnalysis.amount > 0 && !body.adminManualPrice) {
+                requestedPrice = paymentAnalysis.amount
+              }
+            }
+          } catch (visErr: any) {
+            console.warn('[AI Vision Warning]:', visErr.message)
+          }
+        }
 
-      const resolved = await resolveOrderProduct({
-        note,
-        requestedPrice,
-        requestedProductName,
-        allProducts,
-        geminiApiKey,
-        isResellerOrder,
-        paymentAnalysis,
-        allowAutoCreateProduct: true,
-        adminManualPrice: body.adminManualPrice,
-      })
+        resolved = await resolveOrderProduct({
+          note,
+          requestedPrice,
+          requestedProductName,
+          allProducts,
+          geminiApiKey,
+          isResellerOrder,
+          paymentAnalysis,
+          allowAutoCreateProduct: true,
+          adminManualPrice: body.adminManualPrice,
+        })
+      }
 
       const {
         matchedProduct,

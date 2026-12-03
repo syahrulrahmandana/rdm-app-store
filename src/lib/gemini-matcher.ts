@@ -278,9 +278,15 @@ Keterangan aturan:
 - destinationName: Nama merchant / toko / rekening penerima (misal "RULLHHH DIGITAL MARKET").
 - status: BERHASIL, MENUNGGU, atau GAGAL.`
 
-  for (const modelName of GEMINI_MATCHER_MODELS) {
+  const visionModels = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite']
+  const startTime = Date.now()
+
+  for (const modelName of visionModels) {
+    const remainingMs = 5200 - (Date.now() - startTime)
+    if (remainingMs < 1500) break
+
     const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 6500)
+    const timeoutId = setTimeout(() => controller.abort(), Math.min(4500, remainingMs))
 
     try {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey.trim()}`
@@ -296,7 +302,7 @@ Keterangan aturan:
                 {
                   inline_data: {
                     mime_type: 'image/jpeg',
-                    data: imageBase64,
+                    data: imageBase64.replace(/^data:image\/\w+;base64,/, ''),
                   },
                 },
                 { text: prompt },
@@ -505,7 +511,8 @@ export async function analyzePaymentProofWithGPT4oMini(
 
 /**
  * Multi-Engine AI Payment Proof Analyzer
- * Mencoba GPT-4o-Mini (ONLym API) terlebih dahulu, lalu otomatis beralih ke Gemini Vision jika gagal.
+ * Menggunakan Google Gemini Flash Vision sebagai engine utama (~2-3 detik, tanpa hop upload pihak ketiga)
+ * agar selalu aman di bawah batas timeout serverless Netlify, dengan GPT-4o-Mini sebagai fallback jika key Gemini kosong.
  */
 export async function analyzePaymentProofWithAI(
   imageBase64: string,
@@ -514,20 +521,7 @@ export async function analyzePaymentProofWithAI(
 ): Promise<PaymentAnalysis | null> {
   if (!imageBase64 || !imageBase64.trim()) return null
 
-  // Engine 1: GPT-4o-Mini Vision via ONLym
-  try {
-    const gptResult = await analyzePaymentProofWithGPT4oMini(imageBase64, onlymApiKey)
-    if (gptResult && gptResult.isValidProof && gptResult.amount) {
-      console.log(
-        `[AI Vision Engine: GPT-4o-Mini] Sukses membaca struk: ${gptResult.summary} (Nominal: Rp ${gptResult.amount})`
-      )
-      return gptResult
-    }
-  } catch (err: any) {
-    console.warn('[GPT-4o-Mini Failed, Fallback to Gemini]:', err.message || err)
-  }
-
-  // Engine 2: Google Gemini Flash Vision
+  // Engine 1 (Utama & Tercepat): Google Gemini Flash Vision langsung dari base64
   if (geminiApiKey && geminiApiKey.trim()) {
     try {
       const geminiResult = await analyzePaymentProofWithGemini(imageBase64, geminiApiKey)
@@ -539,6 +533,21 @@ export async function analyzePaymentProofWithAI(
       }
     } catch (gErr: any) {
       console.warn('[Gemini Vision Failed]:', gErr.message || gErr)
+    }
+  }
+
+  // Engine 2 (Fallback hanya jika tidak ada Gemini API key): GPT-4o-Mini Vision via ONLym
+  if (!geminiApiKey?.trim() && onlymApiKey?.trim()) {
+    try {
+      const gptResult = await analyzePaymentProofWithGPT4oMini(imageBase64, onlymApiKey)
+      if (gptResult && gptResult.isValidProof && gptResult.amount) {
+        console.log(
+          `[AI Vision Engine: GPT-4o-Mini] Sukses membaca struk: ${gptResult.summary} (Nominal: Rp ${gptResult.amount})`
+        )
+        return gptResult
+      }
+    } catch (err: any) {
+      console.warn('[GPT-4o-Mini Vision Failed]:', err.message || err)
     }
   }
 
